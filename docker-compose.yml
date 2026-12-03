@@ -1,0 +1,20 @@
+services:
+  clipanything-api:
+    build: ./server
+    ports:
+      - "8000:8000"
+    environment:
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
+      CLIP_DATA_DIR: /data
+      WHISPER_MODEL: tiny
+      CPU_THREADS: "2"
+      MAX_UPLOAD_BYTES: "524288000"
+      MAX_PENDING_JOBS: "3"
+      JOB_RETENTION_HOURS: "24"
+    volumes:
+      - clipanything_data:/data
+    restart: unless-stopped
+    cpus: 2.0
+    mem_limit: 7g
+volumes:
+  clipanything_data:

@@ -1,0 +1,540 @@
+{
+  "version": 5,
+  "name": "novaclip 2",
+  "request": "# NOVACLIP — COMPLETE PROJECT DEVELOPMENT, AI INTEGRATION, AND PRODUCTION READINESS\n\nYou are a senior full-stack engineer, AI/ML engineer, computer vision engineer, video processing specialist, and product designer.\n\nYour task is to take the existing NovaClip codebase and finish the project to the highest practical level of completion.\n\nThis is NOT a new project. You must work directly on the existing codebase, preserve its current architecture and features wherever possible, improve its implementation, and complete all unfinished functionality.\n\n## CRITICAL WORKING INSTRUCTIONS\n\n1. Inspect the entire repository before modifying anything.\n2. Read the README, PROJECT_STATUS, package.json, source files, workers, AI engines, video processing modules, and existing UI.\n3. Identify all existing features, incomplete implementations, bugs, placeholders, duplicated logic, and architectural weaknesses.\n4. Do not stop after writing an implementation plan.\n5. Do not deliver intermediate versions for me to test.\n6. Do not ask me to manually implement anything that you can implement yourself.\n7. Do not replace functional existing features with simplified mock implementations.\n8. Do not create fake AI results, hardcoded detections, simulated progress, or placeholder functions presented as completed features.\n9. Do not remove existing working features just because they are difficult to maintain.\n10. Implement as much of the project as possible in this execution session.\n11. Continue working through the entire project until you reach the maximum practical completion.\n12. Run the build, type checking, linting, and available tests.\n13. Fix the errors you encounter instead of merely reporting them.\n14. Do not stop because one model cannot be integrated. Find a technically valid alternative or implement a modular fallback.\n15. Do not claim that a feature is complete unless its functionality is implemented and verified.\n16. If an external model requires downloading weights, configure the integration properly and document its requirements.\n17. Prefer models that can run locally in the browser using WebGPU.\n18. Maintain user privacy: media processing should remain local whenever possible.\n19. Optimize for real-world performance, especially memory usage, GPU utilization, long videos, and low-end hardware.\n20. Deliver the completed project files, not just a report.\n\n---\n\n# CURRENT PROJECT TECHNOLOGY\n\nThe existing project uses:\n\n- React\n- TypeScript\n- Vite\n- Transformers.js\n- MediaPipe Tasks Vision\n- FFmpeg.wasm\n- Web Workers\n- Whisper transcription\n- Audio analysis\n- Scene detection\n- Face detection\n- Object detection\n- Visual analysis\n- Highlight detection\n- Smart crop\n- Gaming composition\n- Caption generation and editing\n\nDo not unnecessarily migrate the application to a different framework.\n\nMaintain compatibility with the current project and its dependency ecosystem.\n\n---\n\n# PHASE 1 — FULL CODEBASE AUDIT\n\nInspect the entire project.\n\nCreate a detailed internal implementation map of:\n\n- UI components\n- AI engines\n- Workers\n- Video processing\n- Audio processing\n- Transcription\n- Caption generation\n- Clip generation\n- Highlight detection\n- Face detection\n- Object detection\n- Tracking\n- Smart crop\n- Gaming composition\n- Export pipeline\n- Project state\n- Error handling\n\nIdentify:\n\n- Incomplete implementations\n- Placeholder logic\n- Fake or estimated AI results\n- Features that only exist in the UI\n- Broken integrations\n- Unused dependencies\n- Performance bottlenecks\n- Memory leaks\n- Race conditions\n- TypeScript errors\n- Export failures\n- Incorrect timestamps\n- Incorrect video/audio synchronization\n\nDo not merely document these problems. Fix them.\n\n---\n\n# PHASE 2 — UNIFIED AI PIPELINE\n\nCreate or improve a unified AI processing architecture.\n\nThe pipeline should support:\n\n1. Media loading and metadata extraction.\n2. Audio extraction.\n3. Audio preprocessing.\n4. Speech recognition.\n5. Voice activity detection.\n6. Speaker diarization.\n7. Speaker embedding extraction.\n8. Word-level alignment.\n9. Audio emotion and intensity analysis.\n10. Video frame sampling.\n11. Scene detection.\n12. Face detection.\n13. Face tracking.\n14. Object detection.\n15. Object tracking.\n16. Motion analysis.\n17. OCR.\n18. Visual semantic analysis.\n19. Audio-video synchronization.\n20. Speaker-to-face matching.\n21. Multimodal highlight scoring.\n22. Smart crop planning.\n23. Clip generation.\n24. Caption generation.\n25. Rendering.\n26. Export validation.\n\nThe pipeline must have:\n\n- Progress reporting.\n- Cancellation support.\n- Error recovery.\n- Model loading states.\n- Device selection.\n- WebGPU detection.\n- WASM fallback.\n- Worker-based execution.\n- Memory-aware processing.\n- Processing stage tracking.\n- Reusable cached results.\n- Avoiding unnecessary repeated model inference.\n- Configurable processing quality.\n- Per-stage performance metrics.\n\nDo not force all AI processing into one worker if doing so creates memory or performance problems. Design an appropriate modular worker architecture.\n\n---\n\n# PHASE 3 — WEBGPU AI ENGINE\n\nImplement a robust local AI inference engine.\n\nUse WebGPU wherever the selected model and runtime genuinely support it.\n\nRecommended technologies:\n\n- Transformers.js\n- ONNX Runtime Web\n- MediaPipe Tasks Vision\n- WebGPU\n- WebAssembly\n- Web Workers\n\nRequirements:\n\n- Detect WebGPU availability.\n- Verify actual device availability instead of only checking whether navigator.gpu exists.\n- Detect GPU adapter/device failures.\n- Provide automatic fallback to WASM.\n- Allow users to select Auto, WebGPU, or CPU/WASM where appropriate.\n- Display the currently selected backend.\n- Display model download progress.\n- Cache downloaded models.\n- Prevent repeated model downloads.\n- Support model loading cancellation.\n- Handle out-of-memory errors.\n- Release GPU resources.\n- Dispose models when appropriate.\n- Prevent simultaneous duplicate model loading.\n- Provide inference batching where supported.\n- Use lower precision models when supported.\n- Support configurable inference quality.\n\nThe app must never crash because WebGPU is unavailable.\n\n---\n\n# PHASE 4 — SPEAKER DIARIZATION\n\nImplement real speaker diarization.\n\nThe system must identify different speakers within the video.\n\nRequired features:\n\n- Voice activity detection.\n- Speech segment extraction.\n- Speaker embedding extraction.\n- Speaker clustering.\n- Speaker change detection.\n- Speaker IDs.\n- Speaker turn timestamps.\n- Overlapping speech handling where possible.\n- Speaker confidence.\n- Speaker profile creation.\n- Speaker similarity analysis.\n- Consistent speaker identity across long videos.\n\nCreate an architecture that supports actual speaker recognition models.\n\nInvestigate browser-compatible ONNX models such as ECAPA-TDNN or other suitable speaker embedding architectures.\n\nDo not claim that Whisper transcription alone performs speaker diarization.\n\nIf no fully browser-compatible diarization model is available, implement the complete modular diarization pipeline using compatible embedding models and clustering, and clearly document limitations.\n\nData structures should support:\n\n- Speaker ID.\n- Speaker label.\n- Embeddings.\n- Timestamped segments.\n- Confidence.\n- Associated face.\n- Editable speaker name.\n\n---\n\n# PHASE 5 — SPEAKER-TO-FACE MATCHING\n\nAssociate detected speakers with visible faces.\n\nUse:\n\n- Face detection.\n- Face tracking.\n- Facial landmarks.\n- Mouth movement analysis.\n- Audio speech activity.\n- Speaker timestamps.\n- Frame sampling.\n- Active speaker detection.\n- Temporal correlation.\n- Confidence scoring.\n\nThe system should estimate which detected person is speaking.\n\nCreate persistent face tracks across the video.\n\nAssociate speaker IDs with face tracks.\n\nHandle:\n\n- Multiple visible people.\n- Speakers appearing and disappearing.\n- Facecam.\n- Split-screen.\n- Two-person conversations.\n- Unknown speakers.\n- Low-confidence associations.\n\nProvide manual correction UI.\n\nUsers should be able to assign a speaker to a face manually when automatic association is uncertain.\n\nDo not make identity recognition claims. Match video tracks to audio speaker clusters, not to real-world identities.\n\n---\n\n# PHASE 6 — REAL WORD-LEVEL FORCED ALIGNMENT\n\nReplace estimated word timestamps with real forced alignment wherever possible.\n\nRequirements:\n\n- Accurate word start timestamps.\n- Accurate word end timestamps.\n- Arabic alignment.\n- English alignment.\n- Punctuation.\n- Phoneme alignment where available.\n- Confidence values.\n- Word-level editing.\n- Sentence-level editing.\n- Automatic correction of invalid intervals.\n- Synchronization with original audio.\n- Clip-local caption timing.\n- Alignment fallback.\n\nInvestigate browser-compatible Wav2Vec2 alignment models and phoneme-based alignment architectures.\n\nDo not distribute segment duration evenly across words and claim that it is forced alignment.\n\nKeep estimated timing as a fallback and label it accurately.\n\n---\n\n# PHASE 7 — ADVANCED AUDIO INTELLIGENCE\n\nImplement:\n\n- Voice activity detection.\n- Silence detection.\n- Audio energy.\n- RMS.\n- Peak analysis.\n- Audio excitement detection.\n- Speech intensity.\n- Emotional tone analysis where supported.\n- Laughter detection.\n- Applause detection where supported.\n- Music detection.\n- Sound event detection.\n- Speech rate.\n- Speaker changes.\n- Important vocal moments.\n- Audio highlight scoring.\n\nCandidate models and technologies:\n\n- Silero VAD ONNX.\n- YAMNet or a compatible audio classification model.\n- Whisper via Transformers.js.\n- Speaker embedding ONNX models.\n- WebGPU-compatible audio models where available.\n\nCombine these signals into a unified audio intelligence score.\n\n---\n\n# PHASE 8 — MULTIMODAL HIGHLIGHT DETECTION\n\nImprove highlight detection using both audio and video.\n\nSignals should include:\n\n- Transcript semantics.\n- Keyword detection.\n- Important phrases.\n- Audio intensity.\n- Silence.\n- Speaker changes.\n- Emotion.\n- Laughter.\n- Scene transitions.\n- Visual motion.\n- Face activity.\n- Object activity.\n- Gaming events.\n- OCR.\n- Visual embeddings.\n- Camera movement.\n- Gameplay activity.\n\nCreate a configurable scoring engine.\n\nEach highlight should contain:\n\n- Start timestamp.\n- End timestamp.\n- Score.\n- Confidence.\n- Title.\n- Description.\n- Reason for selection.\n- Audio signals.\n- Visual signals.\n- Transcript signals.\n- Speaker information.\n- Scene information.\n\nAvoid duplicate overlapping highlights.\n\nOptimize clip boundaries.\n\nAvoid starting clips in the middle of words.\n\nAvoid ending clips in the middle of sentences.\n\nAllow configurable clip duration.\n\nAllow users to choose:\n\n- Short clips.\n- Medium clips.\n- Long clips.\n- Maximum number of highlights.\n- Minimum score.\n- Preferred content type.\n\n---\n\n# PHASE 9 — GAMING VIDEO INTELLIGENCE\n\nImplement advanced gaming-specific analysis.\n\nFeatures:\n\n- Gameplay detection.\n- Facecam detection.\n- HUD detection.\n- OCR on gameplay frames.\n- Scoreboard recognition.\n- Score changes.\n- Victory screens.\n- Defeat screens.\n- Important UI events.\n- Game event detection where supported.\n- Motion intensity.\n- Gameplay highlight scoring.\n- Facecam activity.\n- Player reaction detection.\n- Scene changes.\n- Camera movement.\n- Object movement.\n\nUse a combination of:\n\n- OCR.\n- Object detection.\n- Scene classification.\n- Visual embeddings.\n- Motion analysis.\n- Audio signals.\n\nDo not hardcode specific game events as universal detections.\n\nProvide modular game profiles where specialized detection rules can be configured.\n\n---\n\n# PHASE 10 — OCR AND MOTION GRAPHICS INTELLIGENCE\n\nImplement OCR:\n\n- Frame text detection.\n- Text extraction.\n- Text tracking.\n- Subtitle detection.\n- HUD detection.\n- Score detection.\n- Important on-screen text.\n- OCR confidence.\n- OCR result visualization.\n- OCR-aware cropping.\n\nCandidate technologies:\n\n- Tesseract.js.\n- ONNX OCR models.\n- Browser-compatible text detection models.\n\nImplement motion analysis:\n\n- Optical flow where practical.\n- Frame differences.\n- Motion intensity.\n- Subject tracking.\n- Object tracking.\n- Camera motion estimation.\n- Dynamic reframing.\n- Scene transitions.\n- Movement-based highlight scoring.\n\nUse efficient frame sampling.\n\nAvoid processing every frame with every AI model unless necessary.\n\n---\n\n# PHASE 11 — SMART COMPOSITION\n\nComplete the smart crop system.\n\nSupport:\n\n- 9:16.\n- 16:9.\n- 1:1.\n- Custom aspect ratios.\n\nComposition must consider:\n\n- Faces.\n- Active speakers.\n- Objects.\n- Motion.\n- Gameplay.\n- HUD.\n- OCR.\n- Multiple people.\n- Scene changes.\n- Facecam.\n- Subject importance.\n\nFeatures:\n\n- Face-aware crop.\n- Speaker-aware crop.\n- Object-aware crop.\n- Motion-aware crop.\n- Dynamic tracking.\n- Smooth crop transitions.\n- Crop stabilization.\n- Avoiding jitter.\n- Avoiding excessive zoom.\n- Avoiding clipped faces.\n- Avoiding important objects outside the frame.\n- Rule-of-thirds composition.\n- Subject centering.\n- Manual crop controls.\n\nImplement a composition scoring engine.\n\nAllow the user to preview the crop path before rendering.\n\n---\n\n# PHASE 12 — GAMING COMPOSITION\n\nImplement advanced gaming layouts.\n\nLayouts:\n\n1. Gameplay only.\n2. Facecam only.\n3. Gameplay + facecam.\n4. Vertical gameplay.\n5. Vertical gameplay + facecam.\n6. Two-person split screen.\n7. Custom split layouts.\n\nFeatures:\n\n- Automatic facecam detection.\n- Automatic facecam positioning.\n- Facecam resizing.\n- Facecam position editing.\n- Background blur.\n- Gameplay scaling.\n- HUD preservation.\n- Safe areas.\n- Multiple templates.\n- Dynamic composition.\n- Automatic subject prioritization.\n\nAllow manual adjustment of all important layout parameters.\n\n---\n\n# PHASE 13 — CAPTION SYSTEM\n\nComplete the caption system.\n\nSupport:\n\n- Arabic.\n- English.\n- RTL.\n- LTR.\n- Word-level timestamps.\n- Real forced alignment.\n- Karaoke highlighting.\n- Word-pop animations.\n- Typewriter animations.\n- Fade.\n- Slide.\n- Pop.\n- Classic subtitles.\n- Minimal captions.\n- Boxed captions.\n- Outline captions.\n- Custom fonts.\n- Font size.\n- Font weight.\n- Text color.\n- Background color.\n- Background opacity.\n- Outline.\n- Shadow.\n- Position.\n- Alignment.\n- Line spacing.\n- Maximum words.\n- Maximum characters.\n- Caption timing.\n- Word timing.\n- Punctuation.\n- Caption templates.\n\nProvide a real-time caption preview over the video.\n\n---\n\n# PHASE 14 — POST-EXPORT VIDEO PREVIEW AND CAPTION EDITING\n\nThis is a mandatory feature.\n\nAfter exporting a clip, show an actual video preview.\n\nUsers must be able to:\n\n- Play.\n- Pause.\n- Seek.\n- Preview captions.\n- Edit caption text.\n- Edit word timestamps.\n- Adjust caption position.\n- Adjust caption size.\n- Adjust font.\n- Adjust font weight.\n- Adjust color.\n- Adjust background.\n- Adjust outline.\n- Adjust shadow.\n- Adjust animation.\n- Change caption style.\n- Change line spacing.\n- Edit individual caption cues.\n\nThe preview must reflect the user's settings.\n\nWhen the user clicks Render Updated Video:\n\n- Re-render the actual video.\n- Apply the modified captions.\n- Apply the modified crop.\n- Apply the modified composition.\n- Preserve audio.\n- Preserve synchronization.\n- Replace or create the updated output.\n- Show the new preview.\n- Allow downloading the final MP4.\n\nThe preview-only settings must never be confused with settings already burned into the downloaded video.\n\n---\n\n# PHASE 15 — VIDEO RENDERING ENGINE\n\nImprove FFmpeg rendering.\n\nFeatures:\n\n- Reliable MP4 export.\n- H.264 where supported.\n- AAC audio.\n- Caption burn-in.\n- ASS subtitles.\n- Arabic font support.\n- RTL text.\n- Font selection.\n- Animated captions where technically feasible.\n- Dynamic crop.\n- Smart crop.\n- Background blur.\n- Gaming layouts.\n- Multiple aspect ratios.\n- Audio preservation.\n- Accurate timestamps.\n- Export progress.\n- Cancellation.\n- Error handling.\n- Memory cleanup.\n- Render validation.\n- Download management.\n\nImprove FFmpeg.wasm memory management.\n\nPrevent large files from causing browser crashes.\n\nUse efficient intermediate files and cleanup.\n\nConsider configurable export quality.\n\n---\n\n# PHASE 16 — UI/UX\n\nImprove the existing interface without destroying its design.\n\nRequirements:\n\n- Professional video editing interface.\n- Modern creator-focused design.\n- Responsive desktop and tablet.\n- Mobile-compatible layout where practical.\n- Clear workflow.\n- Clear AI processing stages.\n- Model download progress.\n- Processing progress.\n- Export progress.\n- Error messages.\n- Loading states.\n- Cancel buttons.\n- Tooltips.\n- Accessible controls.\n- Keyboard navigation.\n- Empty states.\n- Preview states.\n- AI settings.\n- Device settings.\n- Quality settings.\n\nCreate a coherent workflow:\n\n1. Import.\n2. Analyze.\n3. Review analysis.\n4. Select highlights.\n5. Edit clips.\n6. Configure composition.\n7. Configure captions.\n8. Preview.\n9. Export.\n10. Post-export editing.\n11. Final download.\n\nDo not leave non-functional UI buttons.\n\n---\n\n# PHASE 17 — PROJECT MANAGEMENT\n\nImplement project persistence.\n\nSupport:\n\n- Save project.\n- Restore project.\n- Autosave.\n- Recent projects.\n- Project metadata.\n- Source video metadata.\n- Analysis results.\n- Clips.\n- Captions.\n- Composition settings.\n- Export settings.\n\nUse IndexedDB for appropriate local storage.\n\nAvoid storing enormous video files in localStorage.\n\nHandle project recovery after unexpected browser closure.\n\n---\n\n# PHASE 18 — PERFORMANCE OPTIMIZATION\n\nOptimize the entire application.\n\nRequirements:\n\n- GPU inference where supported.\n- WASM fallback.\n- Worker isolation.\n- Frame sampling.\n- Model reuse.\n- Caching.\n- Memory management.\n- Efficient video decoding.\n- Avoid duplicate inference.\n- Progressive processing.\n- Chunked processing for long videos.\n- GPU resource cleanup.\n- Object URL cleanup.\n- FFmpeg file cleanup.\n- Cancellation.\n- Avoid blocking UI.\n- Large file handling.\n- Low-memory handling.\n- Adaptive processing quality.\n\nImplement performance metrics:\n\n- Model load time.\n- AI processing time.\n- Frame analysis time.\n- Transcription time.\n- Export time.\n- Memory usage where available.\n- Backend used.\n\n---\n\n# PHASE 19 — TESTING\n\nImplement comprehensive tests.\n\nTest:\n\n- Audio processing.\n- Transcription.\n- Caption generation.\n- Timestamp validation.\n- Forced alignment.\n- Speaker diarization.\n- Speaker clustering.\n- Speaker-face matching.\n- Highlight scoring.\n- Clip generation.\n- Smart crop.\n- Composition.\n- OCR.\n- Tracking.\n- Export.\n- Project persistence.\n\nAdd:\n\n- Unit tests.\n- Integration tests.\n- Type checking.\n- Linting.\n- Build verification.\n\nTest edge cases:\n\n- Very short videos.\n- Long videos.\n- No speech.\n- Multiple speakers.\n- Overlapping speakers.\n- Arabic.\n- English.\n- Mixed Arabic and English.\n- No faces.\n- Multiple faces.\n- Gaming footage.\n- Low-resolution video.\n- Unsupported browser.\n- No WebGPU.\n- GPU failure.\n- Memory exhaustion.\n- FFmpeg failure.\n- Cancellation.\n- Invalid timestamps.\n- Missing model files.\n\n---\n\n# PHASE 20 — PRODUCTION READINESS\n\nPrepare NovaClip for production.\n\nRequirements:\n\n- Stable application architecture.\n- Error boundaries.\n- User-friendly error messages.\n- Model download recovery.\n- Offline support where possible.\n- Local privacy.\n- Resource cleanup.\n- Dependency review.\n- Build optimization.\n- Lazy loading.\n- Code splitting.\n- Security review.\n- Browser compatibility.\n- Production build.\n- Deployment documentation.\n\nCreate:\n\n- README.\n- Installation instructions.\n- Model requirements.\n- AI model documentation.\n- WebGPU requirements.\n- Browser compatibility.\n- Performance recommendations.\n- Deployment instructions.\n- Known limitations.\n- Testing instructions.\n\nDo not claim complete production readiness unless all required checks have actually passed.\n\n---\n\n# MODEL INTEGRATION REQUIREMENTS\n\nInvestigate and integrate appropriate browser-compatible models.\n\nPotential technologies include:\n\n### Speech Recognition\n- Whisper.\n- Transformers.js speech recognition pipelines.\n\n### Speaker Diarization\n- ECAPA-TDNN speaker embeddings.\n- ONNX-compatible speaker encoders.\n- Clustering algorithms.\n\n### Forced Alignment\n- Wav2Vec2.\n- Phoneme-based aligners.\n- Compatible ONNX alignment models.\n\n### VAD\n- Silero VAD.\n\n### Audio Classification\n- YAMNet.\n- Compatible audio classification models.\n\n### Face Detection\n- MediaPipe Face Detector.\n\n### Face Landmarks\n- MediaPipe Face Landmarker.\n\n### Object Detection\n- YOLOS.\n- RT-DETR.\n- Compatible ONNX object detectors.\n\n### Visual Semantic Analysis\n- CLIP.\n- SigLIP.\n- Compatible visual embedding models.\n\n### OCR\n- Tesseract.js.\n- ONNX OCR pipelines.\n\n### Tracking\n- ByteTrack.\n- Lightweight browser-compatible tracking implementations.\n\n### Runtime\n- Transformers.js.\n- ONNX Runtime Web.\n- WebGPU.\n- WASM.\n\nVerify:\n\n- Model licenses.\n- Model availability.\n- Browser compatibility.\n- WebGPU compatibility.\n- WASM compatibility.\n- Input/output formats.\n- Model sizes.\n- Memory requirements.\n- Actual inference quality.\n\nDo not select a model solely because it is popular.\n\nPrefer models with real browser-compatible implementations.\n\n---\n\n# FINAL EXECUTION REQUIREMENTS\n\nWork directly in the existing repository.\n\nDo not stop after the audit.\n\nImplement the features.\n\nFix existing bugs.\n\nIntegrate real AI models where feasible.\n\nCreate missing modules.\n\nRefactor broken architecture when necessary.\n\nImprove the UI.\n\nAdd tests.\n\nRun the build.\n\nRun type checking.\n\nRun linting.\n\nFix all errors that can be fixed.\n\nVerify the final export workflow.\n\nVerify that caption settings actually affect rendered videos.\n\nVerify that the post-export preview works.\n\nVerify that the application does not crash when WebGPU is unavailable.\n\nVerify that AI features have real implementations and clearly documented fallbacks.\n\nIf a feature cannot be fully implemented because a model is unavailable, implement the proper architecture, integration interface, error handling, and fallback. Clearly identify the remaining limitation instead of faking functionality.\n\nDo not send me intermediate versions.\n\nDo not ask me to test unfinished work.\n\nDo not stop after a plan.\n\nContinue until the maximum practical implementation is completed.\n\n---\n\n# FINAL DELIVERABLES\n\nAt completion, provide:\n\n1. The complete updated source code.\n2. A working production build if possible.\n3. A downloadable ZIP of the updated project.\n4. A summary of implemented features.\n5. A list of AI models integrated.\n6. Which models use WebGPU.\n7. Which features use WASM fallback.\n8. Which features are fully functional.\n9. Which features remain incomplete.\n10. Known limitations.\n11. Build and test results.\n12. Instructions for running the project.\n13. Deployment instructions.\n\nThe goal is to deliver the most complete, functional, technically honest version of NovaClip possible — not a mockup, not a prototype, and not a report describing what someone else should do.",
+  "target": {
+    "kind": "none"
+  },
+  "stack": "React + TypeScript (Vite)",
+  "status": "ready",
+  "note": "Ready: all 2 checks pass. 4 questions about the original are still open.",
+  "created_ms": 1795173428644,
+  "updated_ms": 1795625989638,
+  "checks": [
+    {
+      "round": 1,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795181680734
+    },
+    {
+      "round": 1,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795181681361
+    },
+    {
+      "round": 2,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795183874360
+    },
+    {
+      "round": 2,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795183874981
+    },
+    {
+      "round": 3,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795192445104
+    },
+    {
+      "round": 3,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795192446002
+    },
+    {
+      "round": 4,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795344179032
+    },
+    {
+      "round": 4,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795344179806
+    },
+    {
+      "round": 5,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795345080082
+    },
+    {
+      "round": 5,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795345080730
+    },
+    {
+      "round": 6,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795349220341
+    },
+    {
+      "round": 6,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795349221042
+    },
+    {
+      "round": 7,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795356631144
+    },
+    {
+      "round": 7,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795356632056
+    },
+    {
+      "round": 8,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795357362745
+    },
+    {
+      "round": 8,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795357363462
+    },
+    {
+      "round": 9,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795357882455
+    },
+    {
+      "round": 9,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795357883164
+    },
+    {
+      "round": 10,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795371281630
+    },
+    {
+      "round": 10,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795371282495
+    },
+    {
+      "round": 11,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795372369486
+    },
+    {
+      "round": 11,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795372370213
+    },
+    {
+      "round": 12,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795374283820
+    },
+    {
+      "round": 12,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795374284664
+    },
+    {
+      "round": 13,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795425928003
+    },
+    {
+      "round": 13,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795425928887
+    },
+    {
+      "round": 14,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795427877218
+    },
+    {
+      "round": 14,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795427878048
+    },
+    {
+      "round": 15,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795460413051
+    },
+    {
+      "round": 15,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795460413960
+    },
+    {
+      "round": 16,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795466495098
+    },
+    {
+      "round": 16,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795466496238
+    },
+    {
+      "round": 17,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795468590394
+    },
+    {
+      "round": 17,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795468591356
+    },
+    {
+      "round": 18,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795473199595
+    },
+    {
+      "round": 18,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795473220400
+    },
+    {
+      "round": 19,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795474494309
+    },
+    {
+      "round": 19,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795474515084
+    },
+    {
+      "round": 20,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795519800924
+    },
+    {
+      "round": 20,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795519821635
+    },
+    {
+      "round": 21,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795539390822
+    },
+    {
+      "round": 21,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795539411641
+    },
+    {
+      "round": 22,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795542352225
+    },
+    {
+      "round": 22,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795542373448
+    },
+    {
+      "round": 23,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795544959833
+    },
+    {
+      "round": 23,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795544980803
+    },
+    {
+      "round": 24,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795554696185
+    },
+    {
+      "round": 24,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795554716972
+    },
+    {
+      "round": 25,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795615040280
+    },
+    {
+      "round": 25,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795615061216
+    },
+    {
+      "round": 26,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795623240105
+    },
+    {
+      "round": 26,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795623260997
+    },
+    {
+      "round": 27,
+      "check": "build",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm run build --if-present` passed.",
+      "artifacts": [],
+      "at_ms": 1795625967881
+    },
+    {
+      "round": 27,
+      "check": "own-tests",
+      "passed": true,
+      "similarity": null,
+      "note": "`npm test` passed.",
+      "artifacts": [],
+      "at_ms": 1795625988673
+    }
+  ],
+  "agent_session": null,
+  "agent_session_by": "opencode",
+  "capture_deep": true,
+  "allowed_actions": [
+    "tool:build_command_run",
+    "tool:web_site_open",
+    "tool:web_walkthrough_record"
+  ],
+  "last_reply": "I'll start by loading the Craft Anything investigation workflow and reviewing the project evidence before touching any code.I’ll run the full verification suite now, then audit the secondary caption path and refresh the deliverable.Typecheck, lint, and build are clean. Next I’m checking the secondary caption path and locating the Craft Anything rebuild check.The secondary render path is only used in tests (`uploadHighlights` passes `burnCaptions: false`), and it still calls the same shared `captionsToAss`. I’m checking its font override and running the rebuild check.`rebuild_check` passes. I’m doing one last parity review of the shared style model before updating the docs and ZIP.I found one remaining timing mismatch: typewriter reveals are written in centiseconds inside ASS `\\t`, which expects milliseconds. I’m checking the preview behavior and will correct it with a regression test.All 110 tests pass and the rebuild check is clean. I’m updating the documented test count, rebuilding `dist/`, and refreshing the deliverable ZIP.ZIP refreshed (128 entries). I’m verifying its CRC and byte-for-byte hashes before the final handoff.Deliverable verified. I’m closing out the investigation memory with the final evidence and handoff.Fixed in place. The mismatch was in the ASS burn-in generator, not the UI.\n\n### What changed\n- `src/engine/captions/generator.ts`\n  - Per-word ASS events now span the **whole cue**, matching the preview’s “all words visible” state.\n  - Spoken words keep the highlight colour after their timestamp instead of reverting.\n  - Numeric `\\b<fontWeight>` is written per event, so 450/800 weights render distinctly.\n  - Karaoke, Mozi and Highlight no longer fall back to the main colour.\n  - `animationSpeed` now scales only transition length, not word timestamps.\n  - Typewriter reveals now use ASS **milliseconds** instead of centiseconds.\n- All style/layout values still come from `src/engine/captions/styleModel.ts`; no separate burned-caption styling path or UI workaround was added.\n- Audited `renderPlan.ts`/`subtitleFont.ts`: that secondary path is not used by the live production flow (`burnCaptions: false`) and already calls the same shared `captionsToAss`.\n- Updated tests and docs; README/PROJECT_STATUS now show the current count.\n\n### Verification\n- `npx tsc -b --pretty false` — clean\n- `npm run lint` — clean\n- `npm test` — **110/110 passing**\n- `npm run build` — clean, `dist/` regenerated\n- Craft Anything `rebuild_check` — passed\n\n### Deliverable\n`C:\\novaclip 2\\clipanything-final.zip`\n\n- **128 entries**\n- **26,230,353 bytes**\n- SHA-256: `C4C8000691D48BBDB1AC5270065D8A1FA7C5BC1588FE798E3174EAAEBBD2E11E`\n- Zero CRC contradictions; every entry verified byte-for-byte against the workspace.\n\nExact CSS-vs-libass pixel parity still needs representative browser/FFmpeg QA; static parity regressions and the full build suite pass.",
+  "asset_budget_usd": 5.0,
+  "generate_assets": false,
+  "app_in_root": true,
+  "start_files": [
+    ".gitignore",
+    ".oxlintrc.json",
+    "PROJECT_STATUS.md",
+    "README.md",
+    "dist",
+    "index.html",
+    "node_modules",
+    "package-lock.json",
+    "package.json",
+    "public",
+    "src",
+    "tsconfig.app.json",
+    "tsconfig.json",
+    "tsconfig.node.json",
+    "vite.config.ts"
+  ],
+  "builder": "OpenCode",
+  "approvals": {
+    "web": "allow",
+    "commands": "allow",
+    "outside_files": "allow",
+    "publish": "allow",
+    "delete_outside": "allow",
+    "system": "allow",
+    "other_tools": "allow"
+  }
+}
