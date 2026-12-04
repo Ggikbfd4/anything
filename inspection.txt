@@ -1,0 +1,1840 @@
+
+================ server\app\main.py ================
+
+
+--- Lines 1 to 220 ---
+1: from __future__ import annotations
+2: 
+3: import json
+4: import os
+5: import shutil
+6: import subprocess
+7: import threading
+8: import time
+9: import uuid
+10: import zipfile
+11: import sqlite3
+12: import re
+13: import yt_dlp
+14: from urllib.parse import parse_qs, urlparse
+15: from concurrent.futures import ThreadPoolExecutor
+16: from pathlib import Path
+17: from typing import Any
+18: 
+19: from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Depends
+20: from fastapi.middleware.cors import CORSMiddleware
+21: from fastapi.responses import FileResponse
+22: from .auth import User, get_current_user
+23: 
+24: ROOT = Path(__file__).resolve().parents[1]
+25: DATA = Path(os.getenv("CLIP_DATA_DIR", ROOT / "data"))
+26: DATA.mkdir(parents=True, exist_ok=True)
+27: MAX_UPLOAD = int(os.getenv("MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
+28: WHISPER_MODEL = os.getenv("WHISPER_MODEL", "tiny")
+29: CPU_THREADS = max(1, int(os.getenv("CPU_THREADS", "2")))
+30: MAX_PENDING_JOBS = max(1, int(os.getenv("MAX_PENDING_JOBS", "3")))
+31: JOB_RETENTION_HOURS = max(1, int(os.getenv("JOB_RETENTION_HOURS", "24")))
+32: 
+33: def validate_youtube_url(url: str) -> str:
+34:     try:
+35:         parsed = urlparse(url.strip())
+36:         host = (parsed.hostname or "").lower()
+37: 
+38:         if parsed.scheme not in {"http", "https"}:
+39:             raise ValueError("Invalid URL scheme.")
+40: 
+41:         allowed_hosts = {
+42:             "youtube.com", "www.youtube.com", "m.youtube.com",
+43:             "youtu.be", "www.youtube-nocookie.com"
+44:         }
+45:         if host not in allowed_hosts:
+46:             raise ValueError("Only YouTube video links are supported.")
+47: 
+48:         video_id = ""
+49:         if host == "youtu.be":
+50:             video_id = parsed.path.strip("/").split("/")[0]
+51:         elif parsed.path == "/watch":
+52:             video_id = parse_qs(parsed.query).get("v", [""])[0]
+53:         else:
+54:             parts = [part for part in parsed.path.split("/") if part]
+55:             if len(parts) == 2 and parts[0] in {"shorts", "embed"}:
+56:                 video_id = parts[1]
+57: 
+58:         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+59:             raise ValueError("Invalid YouTube video link.")
+60: 
+61:         return f"https://www.youtube.com/watch?v={video_id}"
+62: 
+63:     except Exception as exc:
+64:         raise ValueError(str(exc)) from exc
+65: 
+66: 
+67: app = FastAPI(title="ClipAnything Processing API", version="1.0.0")
+68: 
+69: from .auth_routes import router as auth_router
+70: app.include_router(auth_router)
+71: app.add_middleware(
+72:     CORSMiddleware,
+73:     allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
+74:     allow_credentials=False,
+75:     allow_methods=["GET", "POST"],
+76:     allow_headers=["*"]
+77: )
+78: 
+79: # Exactly one worker: heavy CPU stages never overlap on the 2-vCPU host.
+80: executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-job")
+81: lock = threading.Lock()
+82: jobs: dict[str, dict[str, Any]] = {}
+83: JOBS_DB = DATA / "jobs.db"
+84: 
+85: def init_jobs_db():
+86:     with sqlite3.connect(JOBS_DB) as conn:
+87:         conn.execute("""
+88:             CREATE TABLE IF NOT EXISTS jobs (
+89:                 id TEXT PRIMARY KEY,
+90:                 owner_id INTEGER NOT NULL,
+91:                 data TEXT NOT NULL,
+92:                 created_at REAL NOT NULL,
+93:                 updated_at REAL NOT NULL
+94:             )
+95:         """)
+96: 
+97: def save_job(job):
+98:     now = time.time()
+99:     with sqlite3.connect(JOBS_DB) as conn:
+100:         conn.execute("""
+101:             INSERT INTO jobs (id, owner_id, data, created_at, updated_at)
+102:             VALUES (?, ?, ?, ?, ?)
+103:             ON CONFLICT(id) DO UPDATE SET
+104:                 owner_id = excluded.owner_id,
+105:                 data = excluded.data,
+106:                 updated_at = excluded.updated_at
+107:         """, (
+108:             job["id"],
+109:             job["owner_id"],
+110:             json.dumps(job, ensure_ascii=False),
+111:             now,
+112:             now
+113:         ))
+114: 
+115: def delete_job(job_id):
+116:     with sqlite3.connect(JOBS_DB) as conn:
+117:         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+118: 
+119: def load_jobs():
+120:     cutoff = time.time() - JOB_RETENTION_HOURS * 3600
+121: 
+122:     with sqlite3.connect(JOBS_DB) as conn:
+123:         conn.row_factory = sqlite3.Row
+124:         rows = conn.execute(
+125:             "SELECT id, data, updated_at FROM jobs WHERE updated_at >= ?",
+126:             (cutoff,)
+127:         ).fetchall()
+128:         conn.execute("DELETE FROM jobs WHERE updated_at < ?", (cutoff,))
+129: 
+130:     active_steps = {
+131:         "uploading", "queued", "downloading", "probe", "audio",
+132:         "transcribe", "vision", "highlights", "render", "package"
+133:     }
+134: 
+135:     for row in rows:
+136:         try:
+137:             item = json.loads(row["data"])
+138: 
+139:             if item.get("step") in active_steps:
+140:                 item.update({
+141:                     "step": "interrupted",
+142:                     "message": "Processing was interrupted by a server restart."
+143:                 })
+144: 
+145:             jobs[row["id"]] = item
+146:             save_job(item)
+147: 
+148:         except (ValueError, KeyError, TypeError):
+149:             continue
+150: 
+151: init_jobs_db()
+152: load_jobs()
+153: 
+154: # Remove abandoned job folders from previous API runs. Job metadata is deliberately
+155: # in-memory; clients should treat a server restart as an interrupted job.
+156: cutoff = time.time() - JOB_RETENTION_HOURS * 3600
+157: for old_folder in DATA.iterdir():
+158:     try:
+159:         if old_folder.is_dir() and old_folder.name not in jobs and old_folder.stat().st_mtime < cutoff:
+160:             shutil.rmtree(old_folder, ignore_errors=True)
+161:     except OSError:
+162:         pass
+163: whisper_instance = None
+164: whisper_lock = threading.Lock()
+165: 
+166: STEPS = [
+167:     ("queued", "Waiting in queue"),
+168:     ("downloading", "Downloading YouTube video"),
+169:     ("probe", "Reading video information"),
+170:     ("audio", "Extracting audio"),
+171:     ("transcribe", "Transcribing speech (CPU)"),
+172:     ("vision", "Analyzing faces and objects (CPU)"),
+173:     ("highlights", "Finding clip boundaries"),
+174:     ("render", "Rendering clips (CPU)"),
+175:     ("package", "Preparing downloads"),
+176:     ("done", "Completed"),
+177: ]
+178: 
+179: 
+180: def update(job_id: str, step: str, message: str, progress: float, **extra: Any) -> None:
+181:     with lock:
+182:         if job_id in jobs:
+183:             jobs[job_id].update({
+184:                 "step": step,
+185:                 "message": message,
+186:                 "progress": progress,
+187:                 **extra
+188:             })
+189:             save_job(jobs[job_id])
+190: 
+191: 
+192: def run(cmd: list[str]) -> str:
+193:     result = subprocess.run(cmd, capture_output=True, text=True, timeout=6 * 60 * 60)
+194:     if result.returncode:
+195:         detail = (result.stderr or result.stdout or "Command failed")[-3000:]
+196:         raise RuntimeError(detail)
+197:     return result.stdout.strip()
+198: 
+199: 
+200: def probe(path: Path) -> dict[str, Any]:
+201:     raw = run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", str(path)])
+202:     data = json.loads(raw)
+203:     video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+204:     if not video:
+205:         raise RuntimeError("The uploaded file does not contain a video stream.")
+206:     duration = float(data.get("format", {}).get("duration", 0))
+207:     if duration <= 0:
+208:         raise RuntimeError("Could not determine the video duration.")
+209:     return {"duration": duration, "width": int(video.get("width", 0)), "height": int(video.get("height", 0))}
+210: 
+211: 
+212: def transcribe(audio_path: Path, language: str) -> list[dict[str, Any]]:
+213:     global whisper_instance
+214:     with whisper_lock:
+215:         if whisper_instance is None:
+216:             from faster_whisper import WhisperModel
+217:             whisper_instance = WhisperModel(
+218:                 WHISPER_MODEL,
+219:                 device="cpu",
+220:                 compute_type="int8",
+
+--- Lines 775 to 920 ---
+775: def process_job(job_id: str, source: Path, language: str, clip_length: str, ratio: str) -> None:
+776:     folder = source.parent
+777:     try:
+778:         update(job_id, "probe", "Reading video information?", 0.05)
+779:         meta = probe(source)
+780: 
+781:         update(job_id, "audio", "Extracting mono 16 kHz audio?", 0.12, video=meta)
+782:         audio = folder / "audio.wav"
+783:         run([
+784:             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+785:             "-i", str(source), "-vn", "-ac", "1", "-ar", "16000",
+786:             "-threads", str(CPU_THREADS), str(audio)
+787:         ])
+788: 
+789:         update(
+790:             job_id, "transcribe",
+791:             f"Transcribing with Whisper {WHISPER_MODEL} on CPU (INT8)?",
+792:             0.25
+793:         )
+794:         transcript = transcribe(audio, language)
+795:         (folder / "transcript.json").write_text(
+796:             json.dumps(transcript, ensure_ascii=False, indent=2),
+797:             encoding="utf-8"
+798:         )
+799:         (folder / "transcript.txt").write_text(
+800:             "\n".join(s["text"] for s in transcript),
+801:             encoding="utf-8"
+802:         )
+803: 
+804:         update(
+805:             job_id, "vision",
+806:             "Analyzing sampled video frames with YOLOX and MediaPipe?",
+807:             0.40
+808:         )
+809:         from app.vision_engine import analyze_video
+810: 
+811:         vision_interval = max(1.0, meta["duration"] / 60.0)
+812:         vision = analyze_video(
+813:             str(source),
+814:             sample_interval=vision_interval,
+815:             max_frames=60
+816:         )
+817: 
+818:         (folder / "vision.json").write_text(
+819:             json.dumps(vision, ensure_ascii=False, indent=2),
+820:             encoding="utf-8"
+821:         )
+822: 
+823:         vision_summary = {
+824:             "engine": vision.get("engine"),
+825:             "frames_analyzed": vision.get("frames_analyzed", 0),
+826:             "sample_interval": vision.get("sample_interval"),
+827:             "duration": vision.get("duration"),
+828:         }
+829: 
+830:         update(
+831:             job_id, "highlights",
+832:             "Selecting clip windows and attaching visual context?",
+833:             0.50,
+834:             transcript_segments=len(transcript),
+835:             vision=vision_summary
+836:         )
+837: 
+838:         clips = choose_highlights(transcript, meta["duration"], clip_length, vision=vision)
+839:         if not clips:
+840:             raise RuntimeError(
+841:                 "No usable speech segments were detected. "
+842:                 "Try another language or a video with clearer speech."
+843:             )
+844: 
+845:         results = []
+846:         for index, clip in enumerate(clips, 1):
+847:             visual = summarize_vision_for_clip(
+848:                 vision, clip["start"], clip["end"]
+849:             )
+850:             clip["visual"] = visual
+851: 
+852:             update(
+853:                 job_id, "render",
+854:                 f"Rendering clip {index} of {len(clips)} (one FFmpeg process at a time)?",
+855:                 0.56 + 0.34 * ((index - 1) / len(clips)),
+856:                 clips=clips
+857:             )
+858: 
+859:             subtitle = folder / f"clip-{index}.srt"
+860:             output = folder / f"clip-{index}.mp4"
+861:             write_srt(subtitle, transcript, clip["start"], clip["end"])
+862:             render_clip(
+863:                 source, output, subtitle,
+864:                 clip["start"], clip["end"], ratio,
+865:                 vision=vision,
+866:                 source_width=meta["width"],
+867:                 source_height=meta["height"],
+868:             )
+869: 
+870:             results.append({
+871:                 "name": output.name,
+872:                 "start": clip["start"],
+873:                 "end": clip["end"],
+874:                 "duration": clip["end"] - clip["start"],
+875:                 "text": clip["text"],
+876:                 "visual": visual,
+877:             })
+878: 
+879:             try:
+880:                 subtitle.unlink()
+881:             except OSError:
+882:                 pass
+883: 
+884:         update(
+885:             job_id, "package",
+886:             "Packaging rendered clips, transcript and visual analysis?",
+887:             0.94,
+888:             results=results
+889:         )
+890: 
+891:         archive = folder / "results.zip"
+892:         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+893:             for item in results:
+894:                 zf.write(folder / item["name"], item["name"])
+895:             zf.write(folder / "transcript.txt", "transcript.txt")
+896:             zf.write(folder / "vision.json", "vision.json")
+897: 
+898:         update(
+899:             job_id, "done",
+900:             "Processing completed successfully.",
+901:             1.0,
+902:             results=results,
+903:             vision=vision_summary,
+904:             download=f"/api/jobs/{job_id}/download"
+905:         )
+906: 
+907:     except Exception as exc:
+908:         update(job_id, "error", str(exc), 1.0, error=str(exc))
+909: 
+910: 
+911: 
+912: 
+913: @app.get("/api/health")
+914: def health():
+915:     with lock:
+916:         pending = sum(1 for item in jobs.values() if item.get("step") not in {"done", "error", "interrupted"})
+917:     return {"status": "ok", "queue_workers": 1, "pending_jobs": pending, "max_pending_jobs": MAX_PENDING_JOBS, "whisper_model": WHISPER_MODEL, "cpu_threads": CPU_THREADS}
+918: 
+919: 
+920: @app.post("/api/jobs")
+
+--- Lines 960 to 1095 ---
+960:                 out.write(chunk)
+961:     except Exception:
+962:         shutil.rmtree(folder, ignore_errors=True)
+963:         with lock:
+964:             jobs.pop(job_id, None)
+965:             delete_job(job_id)
+966:         raise
+967: 
+968:     if total == 0:
+969:         shutil.rmtree(folder, ignore_errors=True)
+970:         with lock:
+971:             jobs.pop(job_id, None)
+972:             delete_job(job_id)
+973:         raise HTTPException(400, "Uploaded file is empty.")
+974: 
+975:     with lock:
+976:         jobs[job_id].update({
+977:             "step": "queued",
+978:             "message": "Waiting in the single-worker queue...",
+979:             "progress": 0,
+980:             "size": total
+981:         })
+982:         save_job(jobs[job_id])
+983: 
+984:     executor.submit(process_job, job_id, source, language, clip_length, ratio)
+985:     return {"id": job_id, "status_url": f"/api/jobs/{job_id}"}
+986: def process_youtube_job(
+987:     job_id: str, url: str, language: str, clip_length: str, ratio: str
+988: ) -> None:
+989:     folder = DATA / job_id
+990:     try:
+991:         update(
+992:             job_id, "downloading",
+993:             "Downloading YouTube video...",
+994:             0.02
+995:         )
+996:         source = download_youtube_video(url, folder)
+997: 
+998:         with lock:
+999:             if job_id in jobs:
+1000:                 jobs[job_id]["size"] = source.stat().st_size
+1001:                 save_job(jobs[job_id])
+1002: 
+1003:         process_job(job_id, source, language, clip_length, ratio)
+1004: 
+1005:     except Exception as exc:
+1006:         update(job_id, "error", str(exc), 1.0, error=str(exc))
+1007: 
+1008: 
+1009: @app.post("/api/jobs/youtube")
+1010: async def create_youtube_job(
+1011:     url: str = Form(...),
+1012:     language: str = Form("auto"),
+1013:     clip_length: str = Form("medium"),
+1014:     ratio: str = Form("9:16"),
+1015:     current_user: User = Depends(get_current_user),
+1016: ):
+1017:     if (
+1018:         clip_length not in {"short", "medium", "long"}
+1019:         or ratio not in {"9:16", "16:9", "4:5"}
+1020:         or language not in {"auto", "en", "ar"}
+1021:     ):
+1022:         raise HTTPException(400, "Invalid processing options.")
+1023: 
+1024:     try:
+1025:         normalized_url = validate_youtube_url(url)
+1026:     except ValueError as exc:
+1027:         raise HTTPException(400, str(exc))
+1028: 
+1029:     job_id = uuid.uuid4().hex
+1030: 
+1031:     with lock:
+1032:         pending = sum(
+1033:             1 for item in jobs.values()
+1034:             if item.get("step") not in {"done", "error", "interrupted"}
+1035:         )
+1036:         if pending >= MAX_PENDING_JOBS:
+1037:             raise HTTPException(
+1038:                 429,
+1039:                 "The processing queue is full. Please try again in a few minutes."
+1040:             )
+1041: 
+1042:         jobs[job_id] = {
+1043:             "id": job_id,
+1044:             "owner_id": current_user.id,
+1045:             "step": "queued",
+1046:             "message": "Waiting in the single-worker queue...",
+1047:             "progress": 0,
+1048:             "source_type": "youtube"
+1049:         }
+1050:         save_job(jobs[job_id])
+1051: 
+1052:     executor.submit(
+1053:         process_youtube_job,
+1054:         job_id,
+1055:         normalized_url,
+1056:         language,
+1057:         clip_length,
+1058:         ratio
+1059:     )
+1060: 
+1061:     return {"id": job_id, "status_url": f"/api/jobs/{job_id}"}
+1062: 
+1063: 
+1064: @app.get("/api/jobs/{job_id}")
+1065: def get_job(
+1066:     job_id: str,
+1067:     current_user: User = Depends(get_current_user)
+1068: ):
+1069:     with lock:
+1070:         item = jobs.get(job_id)
+1071:         if not item or item.get("owner_id") != current_user.id:
+1072:             raise HTTPException(404, "Job not found.")
+1073:         result = dict(item)
+1074:         result.pop("owner_id", None)
+1075:         return result
+1076: 
+1077: 
+1078: @app.get("/api/jobs/{job_id}/download")
+1079: def download_job(
+1080:     job_id: str,
+1081:     current_user: User = Depends(get_current_user)
+1082: ):
+1083:     with lock:
+1084:         item = jobs.get(job_id)
+1085: 
+1086:     if not item or item.get("owner_id") != current_user.id:
+1087:         raise HTTPException(404, "Job not found.")
+1088: 
+1089:     if item.get("step") != "done":
+1090:         raise HTTPException(404, "Results are not ready.")
+1091:     archive = DATA / job_id / "results.zip"
+1092:     if not archive.exists():
+1093:         raise HTTPException(404, "Result archive not found.")
+1094:     return FileResponse(archive, media_type="application/zip", filename=f"clipanything-{job_id[:8]}.zip")
+1095: 
+
+================ src\components\FinalVideoStudio.tsx ================
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
+import { isCancellation } from '../engine/audio/uploadStatus'
+import {
+  DEFAULT_FINAL_CAPTION_SETTINGS,
+  FINAL_CAPTION_STYLES,
+  captionMergeFingerprint,
+  clipLocalCues,
+  stylePreviewClass,
+  toCaptionRenderOptions,
+} from '../engine/captions/finalStyles'
+import type { FinalCaptionSettings } from '../engine/captions/finalStyles'
+import { exportFinalCaptionedClip } from '../engine/captions/finalExport'
+import type { CaptionCue, CaptionStyle } from '../engine/captions/generator'
+import { findActiveCaption } from '../engine/captions/preview'
+import { downloadBlob } from '../engine/clips/download'
+import { BUNDLED_FONTS } from '../engine/clips/subtitleFont'
+import { CaptionPreviewStage } from './CaptionPreviewStage'
+import type { CaptionAnchor } from './CaptionPreviewStage'
+import '../final-studio.css'
+
+/**
+ * The automatic post-render caption editor. It opens as soon as the first
+ * render finishes, works on the real encoded clip blob, and burns the chosen
+ * caption settings into a separate final MP4 when Merge Captions is pressed.
+ * Download with Captions only appears once that burned-in MP4 is ready.
+ */
+export type FinalVideoStudioProps = {
+  sourceBlob: Blob
+  /** Full-transcript cues; this component keeps only the rendered clip's range. */
+  cues: CaptionCue[]
+  clipStart: number
+  clipEnd: number
+  /** Output frame size of the already cropped/rendered clip. */
+  width: number
+  height: number
+  fileName: string
+  onClose: () => void
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+const formatTime = (value: number) => {
+  if (!Number.isFinite(value)) return '0:00'
+  const seconds = Math.max(0, value)
+  const whole = Math.floor(seconds)
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}.${String(Math.floor((seconds - whole) * 10))}`
+}
+
+function rewriteCueWords(cue: CaptionCue, text: string): CaptionCue {
+  const tokens = text.trim().split(/\s+/u).filter(Boolean)
+  if (!tokens.length) return { ...cue, text: '', words: [] }
+  const span = Math.max(0.05, cue.end - cue.start)
+  return {
+    ...cue,
+    text: tokens.join(' '),
+    words: tokens.map((token, index) => ({
+      ...cue.words[index],
+      text: token,
+      start: cue.start + (span * index) / tokens.length,
+      end: cue.start + (span * (index + 1)) / tokens.length,
+    })),
+  }
+}
+
+function rescaleCueTiming(cue: CaptionCue, start: number, end: number, maxDuration: number): CaptionCue {
+  const safeStart = clamp(start, 0, Math.max(0, maxDuration - 0.05))
+  const safeEnd = clamp(end, safeStart + 0.05, maxDuration)
+  const oldSpan = Math.max(0.05, cue.end - cue.start)
+  const scale = (safeEnd - safeStart) / oldSpan
+  return {
+    ...cue,
+    start: safeStart,
+    end: safeEnd,
+    words: cue.words.map(word => ({
+      ...word,
+      start: safeStart + (word.start - cue.start) * scale,
+      end: safeStart + (word.end - cue.start) * scale,
+    })),
+  }
+}
+
+function StyleSample({ id }: { id: CaptionStyle }) {
+  return (
+    <span className={`style-sample ${stylePreviewClass(id)}`} aria-hidden="true">
+      <span className="caption-word">Make</span>{' '}
+      <span className="caption-word active">every</span>{' '}
+      <span className="caption-word">word</span>
+    </span>
+  )
+}
+
+function Slider({
+  label, value, min, max, step, display, onChange,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  display?: string
+  onChange: (value: number) => void
+}) {
+  return (
+    <label className="final-field final-field--slider">
+      <span>{label}<strong>{display ?? value}</strong></span>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={event => onChange(Number(event.target.value))} />
+    </label>
+  )
+}
+
+export default function FinalVideoStudio({
+  sourceBlob, cues, clipStart, clipEnd, width, height, fileName, onClose,
+}: FinalVideoStudioProps) {
+  const [sourceUrl] = useState(() => URL.createObjectURL(sourceBlob))
+  const [settings, setSettings] = useState<FinalCaptionSettings>({ ...DEFAULT_FINAL_CAPTION_SETTINGS })
+  const [localCues, setLocalCues] = useState<CaptionCue[]>(() => clipLocalCues(cues, clipStart, clipEnd))
+  const [time, setTime] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [muted, setMuted] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [merged, setMerged] = useState<{ blob: Blob; url: string; fingerprint: string } | null>(null)
+  const [progress, setProgress] = useState({ fraction: 0, status: '' })
+  const [error, setError] = useState('')
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const mergeControllerRef = useRef<AbortController | null>(null)
+  const mergedUrlRef = useRef<string | null>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const duration = Math.max(0.1, clipEnd - clipStart)
+  const renderOptions = useMemo(() => toCaptionRenderOptions(settings, width, height), [settings, width, height])
+  const active = useMemo(() => findActiveCaption(localCues, time), [localCues, time])
+  const anchor: CaptionAnchor = useMemo(() => ({ x: settings.x, y: settings.y, custom: true }), [settings.x, settings.y])
+  const effectiveCues = useMemo(
+    () => localCues.filter(cue => cue.text.trim() && cue.end > cue.start),
+    [localCues],
+  )
+  const editorChangedRef = useRef(false)
+
+  /** A merged MP4 is only valid for the exact editor state that produced it. */
+  const clearMerged = useCallback((status = '') => {
+    if (mergedUrlRef.current) {
+      URL.revokeObjectURL(mergedUrlRef.current)
+      mergedUrlRef.current = null
+    }
+    setMerged(null)
+    setProgress({ fraction: 0, status })
+    setError('')
+  }, [])
+
+  const patch = useCallback((updates: Partial<FinalCaptionSettings>) => {
+    editorChangedRef.current = true
+    if (mergedUrlRef.current) clearMerged('Caption settings changed — merge again to update the video.')
+    setSettings(previous => ({ ...previous, ...updates }))
+  }, [clearMerged])
+
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialogRef.current?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+        return
+      }
+      if (event.key === ' ' && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) {
+        event.preventDefault()
+        const video = videoRef.current
+        if (!video) return
+        if (video.paused) void video.play().catch(() => undefined)
+        else video.pause()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      mergeControllerRef.current?.abort()
+      if (mergedUrlRef.current) URL.revokeObjectURL(mergedUrlRef.current)
+      URL.revokeObjectURL(sourceUrl)
+      previousFocus?.focus()
+    }
+  }, [onClose, sourceUrl])
+
+  const seek = useCallback((value: number) => {
+    const target = clamp(value, 0, duration)
+    const video = videoRef.current
+    if (video) video.currentTime = target
+    setTime(target)
+  }, [duration])
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused) void video.play().catch(reason => setError(reason instanceof Error ? reason.message : 'Playback could not start.'))
+    else video.pause()
+  }, [])
+
+  const toggleMute = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    video.muted = !video.muted
+    setMuted(video.muted)
+  }, [])
+
+  const updateCueText = (index: number, text: string) => {
+    editorChangedRef.current = true
+    if (mergedUrlRef.current) clearMerged('Caption text changed — merge again to update the video.')
+    setLocalCues(previous => previous.map((cue, cueIndex) => cueIndex === index ? rewriteCueWords(cue, text) : cue))
+  }
+
+  const updateCueTiming = (index: number, start: number, end: number) => {
+    editorChangedRef.current = true
+    if (mergedUrlRef.current) clearMerged('Caption timing changed — merge again to update the video.')
+    setLocalCues(previous => previous.map((cue, cueIndex) =>
+      cueIndex === index ? rescaleCueTiming(cue, start, end, duration) : cue))
+  }
+
+  const deleteCue = (index: number) => {
+    editorChangedRef.current = true
+    if (mergedUrlRef.current) clearMerged('A caption was removed — merge again to update the video.')
+    setLocalCues(previous => previous.filter((_, cueIndex) => cueIndex !== index))
+  }
+
+  /** Renders the current editor state into a real MP4. Download stays locked until this succeeds. */
+  const mergeCaptions = async () => {
+    if (busy) return
+    mergeControllerRef.current?.abort()
+    clearMerged()
+    const controller = new AbortController()
+    mergeControllerRef.current = controller
+    editorChangedRef.current = false
+    const fingerprint = captionMergeFingerprint(settings, effectiveCues)
+    setBusy(true)
+    setProgress({ fraction: 0, status: 'Preparing the final video…' })
+    try {
+      const result = await exportFinalCaptionedClip({
+        sourceBlob,
+        cues: effectiveCues,
+        settings,
+        width,
+        height,
+        duration,
+        signal: controller.signal,
+        onProgress: (fraction, status) => setProgress({ fraction, status }),
+      })
+      // If a control was touched while FFmpeg was running, do not present the
+      // stale render as if it matched the editor.
+      if (editorChangedRef.current) {
+        throw new Error('Caption settings changed while merging. Please merge again with the latest settings.')
+      }
+      const url = URL.createObjectURL(result.blob)
+      mergedUrlRef.current = url
+      setMerged({ blob: result.blob, url, fingerprint })
+      setProgress({ fraction: 1, status: 'Captions merged — the preview now shows the burned-in MP4.' })
+    } catch (reason) {
+      if (isCancellation(reason) || controller.signal.aborted) {
+        setProgress({ fraction: 0, status: 'Merge cancelled. Nothing was downloaded.' })
+      } else {
+        setError(reason instanceof Error ? reason.message : 'The captions could not be merged into the video.')
+        setProgress({ fraction: 0, status: '' })
+      }
+    } finally {
+      if (mergeControllerRef.current === controller) mergeControllerRef.current = null
+      setBusy(false)
+    }
+  }
+
+  /** Only downloads a merged MP4 whose fingerprint still matches the editor. */
+  const downloadMerged = () => {
+    if (!merged || busy) return
+    if (captionMergeFingerprint(settings, effectiveCues) !== merged.fingerprint) {
+      clearMerged('Caption settings changed — merge again before downloading.')
+      setError('The merged video no longer matches the editor. Merge again to update it.')
+      return
+    }
+    downloadBlob(merged.blob, `${fileName.replace(/\.mp4$/i, '')}-captioned.mp4`)
+    setProgress({ fraction: 1, status: 'Download started — captions are permanently in this MP4.' })
+  }
+
+  const captionVars = {
+    '--caption-highlight': settings.highlightColor,
+  } as CSSProperties
+
+  return (
+    <div className="final-studio-backdrop" role="presentation">
+      <div className="final-studio" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="final-studio-title" tabIndex={-1} style={captionVars}>
+        <header className="final-studio__header">
+          <div>
+            <span className="final-studio__eyebrow">Render complete · Caption editor</span>
+            <h2 id="final-studio-title">Style your captions, merge them into the video, then download</h2>
+          </div>
+          <button type="button" className="final-btn final-btn--ghost" onClick={onClose} aria-label="Close caption editor">Close ✕</button>
+        </header>
+
+        <div className="final-studio__body">
+          <aside className="final-studio__sidebar" aria-label="Caption customization">
+            <details open>
+              <summary>Caption style</summary>
+              <div className="style-grid">
+                {FINAL_CAPTION_STYLES.map(style => (
+                  <button
+                    type="button"
+                    key={style.id}
+                    className={`style-card${settings.style === style.id ? ' selected' : ''}`}
+                    onClick={() => patch({ style: style.id })}
+                    aria-pressed={settings.style === style.id}
+                    title={style.hint}
+                  >
+                    <StyleSample id={style.id} />
+                    <strong>{style.label}</strong>
+                  </button>
+                ))}
+              </div>
+              <p className="final-hint">{FINAL_CAPTION_STYLES.find(style => style.id === settings.style)?.hint}</p>
+            </details>
+
+            <details open>
+              <summary>Font &amp; text</summary>
+              <label className="final-field">
+                <span>Typeface</span>
+                <select value={settings.fontId} onChange={event => patch({ fontId: event.target.value })}>
+                  {BUNDLED_FONTS.map(font => <option key={font.id} value={font.id}>{font.label}{font.arabic ? ' · Arabic' : ''}</option>)}
+                </select>
+              </label>
+              <Slider label="Size" value={settings.fontSize} min={12} max={140} step={1} display={`${settings.fontSize} px`} onChange={fontSize => patch({ fontSize })} />
+              <Slider label="Weight" value={settings.fontWeight} min={100} max={900} step={100} onChange={fontWeight => patch({ fontWeight })} />
+              <Slider label="Letter spacing" value={settings.letterSpacing} min={0} max={12} step={1} display={`${settings.letterSpacing} px`} onChange={letterSpacing => patch({ letterSpacing })} />
+              <Slider label="Line spacing" value={settings.lineSpacing} min={1} max={2.5} step={0.05} display={settings.lineSpacing.toFixed(2)} onChange={lineSpacing => patch({ lineSpacing })} />
+              <div className="final-segmented" role="group" aria-label="Text alignment">
+                {(['left', 'center', 'right'] as const).map(align => (
+                  <button type="button" key={align} className={settings.textAlign === align ? 'active' : ''} onClick={() => patch({ textAlign: align })}>{align}</button>
+                ))}
+              </div>
+              <div className="final-checks">
+                <label><input type="checkbox" checked={settings.italic} onChange={event => patch({ italic: event.target.checked })} /> Italic</label>
+                <label><input type="checkbox" checked={settings.uppercase} onChange={event => patch({ uppercase: event.target.checked })} /> Uppercase</label>
+                <label><input type="checkbox" checked={settings.rtl} onChange={event => patch({ rtl: event.target.checked })} /> RTL</label>
+              </div>
+            </details>
+
+            <details>
+              <summary>Colour, background &amp; shadow</summary>
+              <div className="final-colors">
+                <label><span>Text</span><input type="color" value={settings.color} onChange={event => patch({ color: event.target.value })} /></label>
+                <label><span>Highlight</span><input type="color" value={settings.highlightColor} onChange={event => patch({ highlightColor: event.target.value })} /></label>
+                <label><span>Box</span><input type="color" value={settings.backgroundColor} onChange={event => patch({ backgroundColor: event.target.value })} /></label>
+              </div>
+              <Slider label="Box opacity" value={settings.backgroundOpacity} min={0} max={1} step={0.05} display={`${Math.round(settings.backgroundOpacity * 100)}%`} onChange={backgroundOpacity => patch({ backgroundOpacity })} />
+              <div className="final-checks">
+                <label><input type="checkbox" checked={settings.outline} onChange={event => patch({ outline: event.target.checked })} /> Outline</label>
+              </div>
+              <Slider label="Outline" value={settings.outlineWidth} min={0} max={8} step={1} display={`${settings.outlineWidth} px`} onChange={outlineWidth => patch({ outlineWidth })} />
+              <Slider label="Shadow" value={settings.shadow} min={0} max={4} step={1} onChange={shadow => patch({ shadow })} />
+            </details>
+
+            <details open>
+              <summary>Position &amp; animation</summary>
+              <p className="final-hint">Drag the caption on the video or use the handles. Arrow keys nudge; the corner grip resizes.</p>
+              <Slider label="X position" value={settings.x} min={0.02} max={0.98} step={0.01} display={`${Math.round(settings.x * 100)}%`} onChange={x => patch({ x })} />
+              <Slider label="Y position" value={settings.y} min={0.04} max={0.96} step={0.01} display={`${Math.round(settings.y * 100)}%`} onChange={y => patch({ y })} />
+              <Slider label="Animation speed" value={settings.animationSpeed} min={0.25} max={3} step={0.05} display={`${settings.animationSpeed.toFixed(2)}×`} onChange={animationSpeed => patch({ animationSpeed })} />
+              <Slider label="Margin X" value={settings.marginX} min={0} max={0.4} step={0.01} display={`${Math.round(settings.marginX * 100)}%`} onChange={marginX => patch({ marginX })} />
+              <Slider label="Margin Y" value={settings.marginY} min={0} max={0.4} step={0.01} display={`${Math.round(settings.marginY * 100)}%`} onChange={marginY => patch({ marginY })} />
+            </details>
+
+            <details>
+              <summary>Caption lines ({localCues.length})</summary>
+              <div className="cue-list">
+                {localCues.length === 0 && <p className="final-hint">No transcript cues overlap this clip. You can still export the styled video without captions.</p>}
+                {localCues.map((cue, index) => (
+                  <div key={`${cue.start}-${index}`} className={`cue-row${active.cue === cue ? ' active' : ''}`}>
+                    <div className="cue-row__head">
+                      <button type="button" className="cue-row__seek" onClick={() => seek(cue.start)}>{formatTime(cue.start)} → {formatTime(cue.end)}</button>
+                      <button type="button" className="cue-row__delete" onClick={() => deleteCue(index)} aria-label={`Delete caption ${index + 1}`}>✕</button>
+                    </div>
+                    <textarea rows={2} value={cue.text} onChange={event => updateCueText(index, event.target.value)} aria-label={`Caption ${index + 1} text`} />
+                    <div className="cue-row__times">
+                      <label>Start <input type="number" min={0} max={duration} step={0.1} value={Number(cue.start.toFixed(2))} onChange={event => updateCueTiming(index, Number(event.target.value), cue.end)} /></label>
+                      <label>End <input type="number" min={0} max={duration} step={0.1} value={Number(cue.end.toFixed(2))} onChange={event => updateCueTiming(index, cue.start, Number(event.target.value))} /></label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </details>
+
+            <section className="final-merge" aria-label="Merge captions into the video">
+              <h3>Merge captions into video</h3>
+              <p className="final-hint">Burns the exact look you see in the preview — style, colours, font size, position, animation and word timing — into the MP4. Your audio stays in the file.</p>
+              <p className="final-merge__status" aria-live="polite">
+                {progress.status || (merged ? 'Merge complete. Your video is ready.' : 'Not merged yet — the preview captions are still editable overlays.')}
+              </p>
+              <button
+                type="button"
+                className="final-btn final-btn--primary final-merge__button"
+                onClick={() => void mergeCaptions()}
+                disabled={busy}
+                title="Render the current captions into the video pixels"
+              >
+                {busy ? 'Merging captions…' : 'Merge Captions'}
+              </button>
+              {merged && (
+                <button
+                  type="button"
+                  className="final-btn final-merge__button final-merge__download"
+                  onClick={downloadMerged}
+                  title="Save the MP4 with captions permanently burned in"
+                >
+                  Download with Captions
+                </button>
+              )}
+              {merged && <p className="final-merge__done">✓ Captions are now part of the video pixels. Preview switched to the merged file.</p>}
+              {error && <p className="final-error" role="alert">{error}</p>}
+            </section>
+          </aside>
+
+          <section className="final-studio__work">
+            <div className="final-preview">
+              <CaptionPreviewStage
+                src={merged ? merged.url : sourceUrl}
+                videoRef={videoRef}
+                cues={localCues}
+                previewTime={time}
+                onTimeChange={setTime}
+                options={renderOptions}
+                animation="none"
+                anchor={anchor}
+                fontSize={settings.fontSize}
+                onAnchorChange={next => patch({ x: next.x, y: next.y })}
+                onFontSizeChange={fontSize => patch({ fontSize })}
+                onPlayStateChange={setPlaying}
+                hideControls
+                hideCaptions={Boolean(merged)}
+                editable={!merged}
+                styleClass={stylePreviewClass(settings.style)}
+                badge={merged ? `${width}×${height} · captions burned in` : `${width}×${height} · ${settings.style.replace(/-/g, ' ')} · preview overlay`}
+              />
+            </div>
+
+            <div className="final-controls" aria-label="Video playback controls">
+              <button type="button" className="final-btn" onClick={togglePlay}>{playing ? '❚❚ Pause' : '▶ Play'}</button>
+              <button type="button" className="final-btn final-btn--ghost" onClick={() => seek(0)}>↺ Start</button>
+              <input
+                className="final-seek"
+                type="range"
+                min={0}
+                max={duration}
+                step={0.05}
+                value={clamp(time, 0, duration)}
+                onChange={event => seek(Number(event.target.value))}
+                aria-label="Seek through the rendered clip"
+              />
+              <span className="final-time">{formatTime(time)} / {formatTime(duration)}</span>
+              <button type="button" className="final-btn final-btn--ghost" onClick={toggleMute}>{muted ? '🔇 Unmute' : '🔊 Mute'}</button>
+            </div>
+
+            <div className="final-export" aria-live="polite">
+              <div className="final-export__message">
+                <strong>{progress.status || (merged ? 'Merged video ready to download.' : 'Ready to merge')}</strong>
+                <span>{merged ? 'The preview is the actual merged MP4 with burned-in captions.' : 'Use Merge Captions in the options panel to burn captions into the video.'}</span>
+              </div>
+              <div className="final-progress"><span style={{ width: `${Math.round(progress.fraction * 100)}%` }} /></div>
+              <div className="final-export__actions">
+                <button type="button" className="final-btn final-btn--ghost" onClick={onClose}>Close</button>
+                {busy && <button type="button" className="final-btn final-btn--ghost" onClick={() => mergeControllerRef.current?.abort()}>Cancel merge</button>}
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+================ src\components\CaptionPreviewStage.tsx ================
+
+import { useEffect, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react'
+import type { CaptionCue, CaptionRenderOptions } from '../engine/captions/generator'
+import { findActiveCaption, getVideoContentRect } from '../engine/captions/preview'
+import type { CaptionPreviewAnimation } from '../engine/captions/preview'
+import {
+  boxOutlineWidth,
+  captionCssStyle,
+  captionWordCssStyle,
+  layoutCaptionWords,
+  normalizeCaptionStyle,
+} from '../engine/captions/styleModel'
+import type { CompositionPreviewStyle } from '../engine/clips/preview'
+
+export type CaptionAnchor = { x: number; y: number; custom: boolean }
+type DragState = {
+  mode: 'move' | 'resize'
+  startX: number
+  startY: number
+  anchorX: number
+  anchorY: number
+  size: number
+  centerX: number
+  centerY: number
+}
+
+type Props = {
+  src: string
+  videoRef: RefObject<HTMLVideoElement | null>
+  cues: CaptionCue[]
+  previewTime: number
+  onTimeChange: (time: number) => void
+  onMetadata?: (duration: number, width: number, height: number) => void
+  options: CaptionRenderOptions
+  animation: CaptionPreviewAnimation
+  anchor: CaptionAnchor
+  fontSize: number
+  onAnchorChange: (anchor: CaptionAnchor) => void
+  onFontSizeChange: (size: number) => void
+  timeOffset?: number
+  compositionStyle?: CompositionPreviewStyle | null
+  badge?: string
+  pending?: boolean
+  editable?: boolean
+  onSizeChange?: (width: number, height: number) => void
+  /** The post-render caption editor supplies its own playback controls. */
+  hideControls?: boolean
+  /** Shows the already-burned-in MP4 without drawing the editable overlay again. */
+  hideCaptions?: boolean
+  /** Adds a final-style class so the shared CSS animations can drive the preview. */
+  styleClass?: string
+  onPlayStateChange?: (playing: boolean) => void
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+
+/** Styles that need per-word spans in the DOM so CSS can animate the spoken word. */
+const WORD_ANIMATED_STYLES = new Set([
+  'karaoke', 'word-pop', 'word-cut', 'mozi', 'soft-build', 'pop-up', 'bounce',
+  'marker-sweep', 'dynamic', 'highlight',
+])
+
+const formatTime = (value: number) => {
+  if (!Number.isFinite(value)) return '0:00'
+  const seconds = Math.max(0, Math.floor(value))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+/** Shared, letterbox-aware video stage used for source editing and post-export checks. */
+export function CaptionPreviewStage({
+  src, videoRef, cues, previewTime, onTimeChange, onMetadata, options, animation,
+  anchor, fontSize, onAnchorChange, onFontSizeChange, timeOffset = 0,
+  compositionStyle = null, badge, pending = false, editable = true, onSizeChange,
+  hideControls = false, hideCaptions = false, styleClass, onPlayStateChange,
+}: Props) {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const dragRef = useRef<DragState | null>(null)
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 })
+  const [videoSize, setVideoSize] = useState({ width: 0, height: 0 })
+
+  useEffect(() => {
+    const element = stageRef.current
+    if (!element) return
+    const measure = () => {
+      setStageSize({ width: element.clientWidth, height: element.clientHeight })
+      onSizeChange?.(element.clientWidth, element.clientHeight)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [onSizeChange])
+
+  // A seek can be requested from a panel without a mounted video (for example
+  // the caption timeline). Apply it when this stage mounts instead of losing it.
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !src) return
+    const requested = previewTime - timeOffset
+    if (!Number.isFinite(requested)) return
+    const max = Number.isFinite(video.duration) ? video.duration : Math.max(requested, 0)
+    const target = Math.max(0, Math.min(requested, max))
+    if (Math.abs(video.currentTime - target) < 0.05) return
+    video.currentTime = target
+  }, [previewTime, timeOffset, src, videoRef])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    let frame = 0
+    let last = -1
+    const tick = () => {
+      const sourceTime = video.currentTime + timeOffset
+      if (Math.abs(sourceTime - last) > 0.02) {
+        last = sourceTime
+        onTimeChange(sourceTime)
+      }
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [onTimeChange, timeOffset, videoRef])
+
+  const box = getVideoContentRect(stageSize.width, stageSize.height, videoSize.width, videoSize.height)
+  const scale = videoSize.height && box.height ? box.height / videoSize.height : 1
+  const normalized = normalizeCaptionStyle({
+    ...options,
+    fontSize: options.fontSize ?? fontSize,
+    x: anchor.x,
+    y: anchor.y,
+    playResX: videoSize.width || options.playResX,
+    playResY: videoSize.height || options.playResY,
+  })
+  // The ASS file uses script pixels. Scaling the same model into stage pixels
+  // means the preview and the burned-in video draw the same numbers at any size.
+  const previewNormalized = {
+    ...normalized,
+    fontSize: normalized.fontSize * scale,
+    letterSpacing: normalized.letterSpacing * scale,
+    outlineWidth: normalized.outlineWidth * scale,
+    shadow: normalized.shadow * scale,
+    playResX: box.width || normalized.playResX,
+    playResY: box.height || normalized.playResY,
+  }
+  const captionStyle: CSSProperties = {
+    ...captionCssStyle(previewNormalized),
+    ...(normalized.hasBox ? { padding: `${boxOutlineWidth(normalized) * scale}px` } : {}),
+    ...(!normalized.hasBox && normalized.outlineWidth > 0 ? {
+      WebkitTextStroke: `${Math.max(1, normalized.outlineWidth * scale / 2)}px rgba(0, 0, 0, 0.9)`,
+      paintOrder: 'stroke fill',
+    } : {}),
+    ...(normalized.shadow > 0 ? {
+      textShadow: `0 ${normalized.shadow * scale}px ${normalized.shadow * 2 * scale}px rgba(0, 0, 0, 0.9)`,
+    } : {}),
+    left: `${box.left + anchor.x * box.width}px`,
+    top: `${box.top + anchor.y * box.height}px`,
+  }
+
+  const active = hideCaptions ? { cue: null, wordIndex: -1 } : findActiveCaption(cues, previewTime)
+  const display = (value: string) => normalized.uppercase ? value.toUpperCase() : value
+  const perWord = Boolean(active.cue && WORD_ANIMATED_STYLES.has(normalized.style) && active.cue.words.length)
+  const wordLayout = perWord && active.cue ? layoutCaptionWords(active.cue.words, normalized) : null
+  if (wordLayout?.words.length) {
+    // Per-word styles burn one libass event per word, so each event also owns
+    // its own box/outline/shadow. Do not draw a second box around the whole row.
+    captionStyle.padding = '0px'
+    captionStyle.backgroundColor = 'transparent'
+    captionStyle.WebkitTextStroke = '0px'
+    captionStyle.textShadow = 'none'
+  }
+
+  const captionText = active.cue
+    ? options.style === 'typewriter' && active.wordIndex >= 0
+      ? display(active.cue.words.slice(0, active.wordIndex + 1).map(word => word.text).join(' '))
+      : wordLayout?.words.length
+        ? (
+            <span
+              className="caption-content"
+              style={{
+                position: 'relative',
+                display: 'block',
+                width: `${wordLayout.width * scale}px`,
+                height: `${normalized.fontSize * scale * normalized.lineSpacing}px`,
+              }}
+            >
+              {wordLayout.words.map(placement => (
+                <span
+                  key={`${placement.index}-${placement.start}`}
+                  className={`caption-word${placement.index <= active.wordIndex ? ' spoken' : ''}${placement.index === active.wordIndex ? ' active' : ''}`}
+                  style={{
+                    position: 'absolute',
+                    left: `${placement.left * scale}px`,
+                    top: 0,
+                    width: `${placement.width * scale}px`,
+                    ...captionWordCssStyle(previewNormalized, placement.index, wordLayout.words.length),
+                  }}
+                >
+                  {display(placement.text)}
+                </span>
+              ))}
+            </span>
+          )
+        : display(active.cue.text)
+    : null
+
+  const geometry = () => {
+    const stage = stageRef.current
+    const element = videoRef.current
+    if (!stage || !element) return null
+    const rect = stage.getBoundingClientRect()
+    const content = getVideoContentRect(stage.clientWidth, stage.clientHeight, element.videoWidth, element.videoHeight)
+    return content.width && content.height ? { rect, content, element } : null
+  }
+
+  const beginDrag = (event: ReactPointerEvent<HTMLElement>, mode: 'move' | 'resize') => {
+    const current = geometry()
+    if (!current || !editable) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    dragRef.current = {
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      anchorX: anchor.x,
+      anchorY: anchor.y,
+      size: fontSize,
+      centerX: current.rect.left + current.content.left + anchor.x * current.content.width,
+      centerY: current.rect.top + current.content.top + anchor.y * current.content.height,
+    }
+  }
+
+  const moveDrag = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragRef.current
+    const current = geometry()
+    if (!drag || !current) return
+    if (drag.mode === 'move') {
+      onAnchorChange({
+        x: clamp((event.clientX - current.rect.left - current.content.left) / current.content.width, 0.02, 0.98),
+        y: clamp((event.clientY - current.rect.top - current.content.top) / current.content.height, 0.04, 0.96),
+        custom: true,
+      })
+    } else {
+      const distance = Math.hypot(event.clientX - drag.centerX, event.clientY - drag.centerY)
+      const startDistance = Math.hypot(drag.startX - drag.centerX, drag.startY - drag.centerY) || 1
+      onFontSizeChange(clamp(Math.round(drag.size * distance / startDistance), 12, 200))
+    }
+  }
+
+  const endDrag = (event: ReactPointerEvent<HTMLElement>) => {
+    if (dragRef.current) {
+      try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* capture already lost */ }
+    }
+    dragRef.current = null
+  }
+
+  const nudge = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!editable) return
+    const step = event.shiftKey ? 0.05 : 0.015
+    if (event.key === 'ArrowLeft') onAnchorChange({ ...anchor, x: clamp(anchor.x - step, 0.02, 0.98), custom: true })
+    else if (event.key === 'ArrowRight') onAnchorChange({ ...anchor, x: clamp(anchor.x + step, 0.02, 0.98), custom: true })
+    else if (event.key === 'ArrowUp') onAnchorChange({ ...anchor, y: clamp(anchor.y - step, 0.04, 0.96), custom: true })
+    else if (event.key === 'ArrowDown') onAnchorChange({ ...anchor, y: clamp(anchor.y + step, 0.04, 0.96), custom: true })
+    else if (event.key === '+' || event.key === '=') onFontSizeChange(clamp(fontSize + 2, 12, 200))
+    else if (event.key === '-') onFontSizeChange(clamp(fontSize - 2, 12, 200))
+    else return
+    event.preventDefault()
+  }
+
+  const videoStyle: CSSProperties | undefined = compositionStyle
+    ? { aspectRatio: compositionStyle.aspectRatio, objectFit: compositionStyle.objectFit, objectPosition: compositionStyle.objectPosition }
+    : undefined
+
+  return (
+    <div className="stage-block">
+      <div className="stage" ref={stageRef}>
+        <video
+          ref={videoRef}
+          src={src}
+          controls={!hideControls}
+          playsInline
+          onPlay={() => onPlayStateChange?.(true)}
+          onPause={() => onPlayStateChange?.(false)}
+          onLoadedMetadata={() => {
+            const element = videoRef.current
+            if (element) {
+              setVideoSize({ width: element.videoWidth, height: element.videoHeight })
+              onMetadata?.(element.duration, element.videoWidth, element.videoHeight)
+            }
+          }}
+          style={videoStyle}
+          className="source-video"
+        />
+        {active.cue && captionText && (
+          <div
+            className={`caption-handle${pending ? ' pending' : ''}`}
+            style={captionStyle}
+            onPointerDown={event => beginDrag(event, 'move')}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onKeyDown={nudge}
+            role="button"
+            tabIndex={editable ? 0 : -1}
+            aria-label="Caption position. Drag or use arrow keys to move."
+          >
+            <span key={`${active.cue.start}-${animation}-${styleClass ?? ''}`} className={`caption-content anim-${animation}${styleClass ? ` ${styleClass}` : ''}`}>{captionText}</span>
+            {editable && (
+              <span
+                className="resize-grip"
+                onPointerDown={event => beginDrag(event, 'resize')}
+                onPointerMove={moveDrag}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                role="button"
+                tabIndex={0}
+                aria-label="Drag to resize caption"
+              >↘</span>
+            )}
+          </div>
+        )}
+        {badge && <span className="stage-badge">{badge}</span>}
+      </div>
+      <div className="preview-foot">
+        <span>{formatTime(Math.max(0, previewTime - timeOffset))} / {formatTime(Math.max(0, (cues[cues.length - 1]?.end ?? 0) - timeOffset))}</span>
+        <span>{anchor.custom ? 'Custom position' : 'Preset position'} · {fontSize} px{editable ? ' · drag to move, corner to resize' : ''}</span>
+      </div>
+    </div>
+  )
+}
+
+================ src\FirstStep.tsx ================
+
+
+  src\FirstStep.tsx:31:  DEFAULT_RESOLVER_ENDPOINT,
+  src\FirstStep.tsx:32:  getOnlineSettings,
+  src\FirstStep.tsx:33:  HF_SPACE_ENDPOINT,
+  src\FirstStep.tsx:34:  importOnlineVideo,
+  src\FirstStep.tsx:35:  isAutomaticResolverEndpoint,
+  src\FirstStep.tsx:36:  isHfSpaceEndpoint,
+  src\FirstStep.tsx:37:  setOnlineSettings,
+  src\FirstStep.tsx:38:} from './engine/media/onlineVideo'
+  src\FirstStep.tsx:39:import type { OnlineVideoSettings } from './engine/media/onlineVideo'
+  src\FirstStep.tsx:40:import { clampPreviewTime, formatPreviewTime, isVideoFile } from './uploadPreview'
+  src\FirstStep.tsx:41:import { generateCaptions } from './engine/captions/generator'
+  src\FirstStep.tsx:42:import type { CaptionCue } from './engine/captions/generator'
+> src\FirstStep.tsx:43:import FinalVideoStudio from './components/FinalVideoStudio'
+  src\FirstStep.tsx:44:import AuthScreen from './components/AuthScreen'
+  src\FirstStep.tsx:45:import './first-step.css'
+  src\FirstStep.tsx:46:
+  src\FirstStep.tsx:47:const MAX_FILE_BYTES = 500 * 1024 * 1024
+  src\FirstStep.tsx:48:const MAX_TILT_DEGREES = 8
+  src\FirstStep.tsx:49:const TILT_PROPERTIES = ['--tilt-x', '--tilt-y', '--glow-x', '--glow-y'] as const
+  src\FirstStep.tsx:50:const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
+  src\FirstStep.tsx:51:
+  src\FirstStep.tsx:52:type Panel = 'upgrade' | 'profile' | null
+  src\FirstStep.tsx:53:type Language = 'english' | 'arabic'
+  src\FirstStep.tsx:54:
+  src\FirstStep.tsx:55:type SelectedVideo = {
+  src\FirstStep.tsx:56:  name: string
+  src\FirstStep.tsx:57:  size: number
+  src\FirstStep.tsx:58:  url: string
+  src\FirstStep.tsx:59:  file: File
+  src\FirstStep.tsx:60:  duration: number
+  src\FirstStep.tsx:61:  width: number
+  src\FirstStep.tsx:62:  height: number
+  src\FirstStep.tsx:63:}
+  src\FirstStep.tsx:64:type TranscriptionView = {
+  src\FirstStep.tsx:65:  status: 'idle' | 'running' | 'done' | 'error'
+  src\FirstStep.tsx:66:  phase: UploadPhase
+  src\FirstStep.tsx:67:  message: string
+  src\FirstStep.tsx:68:  fraction?: number
+  src\FirstStep.tsx:227:  const [clipProgress, setClipProgress] = useState<{ id: string; fraction: number; status: string; cancelled?: boolean; trackingLabel?: string; trackingSource?: 'face' | 'object' | 'none' } | null>(null)
+  src\FirstStep.tsx:228:  const [playing, setPlaying] = useState(false)
+  src\FirstStep.tsx:229:  const [muted, setMuted] = useState(false)
+  src\FirstStep.tsx:230:  const [currentTime, setCurrentTime] = useState(0)
+  src\FirstStep.tsx:231:  const [previewError, setPreviewError] = useState('')
+  src\FirstStep.tsx:232:  const [exportedClip, setExportedClip] = useState<{ clipId: string; url: string; fileName: string; size: number } | null>(null)
+  src\FirstStep.tsx:233:  const [finalStudio, setFinalStudio] = useState<FinalStudioSession | null>(null)
+  src\FirstStep.tsx:234:  const [onlineUrl, setOnlineUrl] = useState('')
+  src\FirstStep.tsx:235:  const [onlineBusy, setOnlineBusy] = useState(false)
+  src\FirstStep.tsx:236:  const [onlineStatus, setOnlineStatus] = useState('')
+  src\FirstStep.tsx:237:  const [onlineError, setOnlineError] = useState('')
+  src\FirstStep.tsx:238:  const [onlineSettings, setOnlineSettingsState] = useState(getOnlineSettings)
+> src\FirstStep.tsx:239:  const [serverJob, setServerJob] = useState<{ id: string; step: string; message: string; progress: number; download?: string; error?: string; results?: Array<{name:string; start:number; end:number; duration:number; text:string}> } | null>(null)
+  src\FirstStep.tsx:240:  const [serverBusy, setServerBusy] = useState(false)
+  src\FirstStep.tsx:241:  const [serverError, setServerError] = useState('')
+  src\FirstStep.tsx:242:  const [customResolver, setCustomResolver] = useState(() => {
+  src\FirstStep.tsx:243:    const endpoint = getOnlineSettings().resolverEndpoint
+  src\FirstStep.tsx:244:    return isAutomaticResolverEndpoint(endpoint) || isHfSpaceEndpoint(endpoint) ? '' : endpoint
+  src\FirstStep.tsx:245:  })
+  src\FirstStep.tsx:246:
+  src\FirstStep.tsx:247:  const releaseUrl = useCallback(() => {
+  src\FirstStep.tsx:248:    if (objectUrlRef.current) {
+  src\FirstStep.tsx:249:      URL.revokeObjectURL(objectUrlRef.current)
+  src\FirstStep.tsx:250:      objectUrlRef.current = null
+  src\FirstStep.tsx:251:    }
+  src\FirstStep.tsx:252:  }, [])
+  src\FirstStep.tsx:253:
+  src\FirstStep.tsx:254:  const revokeExportUrl = useCallback(() => {
+  src\FirstStep.tsx:255:    if (exportUrlRef.current) {
+  src\FirstStep.tsx:256:      URL.revokeObjectURL(exportUrlRef.current)
+  src\FirstStep.tsx:257:      exportUrlRef.current = null
+  src\FirstStep.tsx:258:    }
+  src\FirstStep.tsx:259:  }, [])
+  src\FirstStep.tsx:260:
+  src\FirstStep.tsx:261:  const revokeFinalStudioUrl = useCallback(() => {
+  src\FirstStep.tsx:262:    if (finalStudioUrlRef.current) {
+  src\FirstStep.tsx:263:      URL.revokeObjectURL(finalStudioUrlRef.current)
+  src\FirstStep.tsx:264:      finalStudioUrlRef.current = null
+  src\FirstStep.tsx:303:        first.focus()
+  src\FirstStep.tsx:304:      }
+  src\FirstStep.tsx:305:    }
+  src\FirstStep.tsx:306:    window.addEventListener('keydown', onKeyDown)
+  src\FirstStep.tsx:307:    const focusTimer = window.setTimeout(() => modalRef.current?.querySelector<HTMLElement>('button')?.focus(), 0)
+  src\FirstStep.tsx:308:    return () => {
+  src\FirstStep.tsx:309:      window.clearTimeout(focusTimer)
+  src\FirstStep.tsx:310:      window.removeEventListener('keydown', onKeyDown)
+  src\FirstStep.tsx:311:      previousFocus?.focus()
+  src\FirstStep.tsx:312:    }
+  src\FirstStep.tsx:313:  }, [panel])
+  src\FirstStep.tsx:314:
+> src\FirstStep.tsx:315:  const downloadServerResult = useCallback(async () => {
+> src\FirstStep.tsx:316:    if (!serverJob?.download || !authToken) return
+  src\FirstStep.tsx:317:
+  src\FirstStep.tsx:318:    setServerError('')
+  src\FirstStep.tsx:319:
+  src\FirstStep.tsx:320:    try {
+> src\FirstStep.tsx:321:      const response = await fetch(`${API_BASE}${serverJob.download}`, {
+  src\FirstStep.tsx:322:        headers: { Authorization: `Bearer ${authToken}` },
+  src\FirstStep.tsx:323:      })
+  src\FirstStep.tsx:324:
+  src\FirstStep.tsx:325:      if (response.status === 401 || response.status === 403) {
+  src\FirstStep.tsx:326:        localStorage.removeItem('clipanything_token')
+  src\FirstStep.tsx:327:        setAuthToken(null)
+  src\FirstStep.tsx:328:        throw new Error('Your session expired. Please sign in again.')
+  src\FirstStep.tsx:329:      }
+  src\FirstStep.tsx:330:
+  src\FirstStep.tsx:331:      if (!response.ok) {
+  src\FirstStep.tsx:332:        throw new Error(`Download failed (${response.status})`)
+  src\FirstStep.tsx:333:      }
+  src\FirstStep.tsx:334:
+  src\FirstStep.tsx:335:      const blob = await response.blob()
+  src\FirstStep.tsx:336:      const objectUrl = URL.createObjectURL(blob)
+  src\FirstStep.tsx:337:      const link = document.createElement('a')
+  src\FirstStep.tsx:338:
+  src\FirstStep.tsx:339:      link.href = objectUrl
+  src\FirstStep.tsx:340:      link.download = 'clipanything-clips.zip'
+  src\FirstStep.tsx:341:      document.body.appendChild(link)
+  src\FirstStep.tsx:342:      link.click()
+  src\FirstStep.tsx:343:      link.remove()
+  src\FirstStep.tsx:344:
+  src\FirstStep.tsx:345:      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+  src\FirstStep.tsx:346:    } catch (reason) {
+  src\FirstStep.tsx:347:      setServerError(reason instanceof Error ? reason.message : 'Could not download the ZIP file.')
+  src\FirstStep.tsx:348:    }
+> src\FirstStep.tsx:349:  }, [serverJob, authToken])
+  src\FirstStep.tsx:350:
+> src\FirstStep.tsx:351:  const startServerProcessing = useCallback(async () => {
+  src\FirstStep.tsx:352:    if (!selected || serverBusy || !authToken) return
+  src\FirstStep.tsx:353:    setServerBusy(true)
+  src\FirstStep.tsx:354:    setServerError('')
+> src\FirstStep.tsx:355:    setServerJob(null)
+  src\FirstStep.tsx:356:    const controller = new AbortController()
+  src\FirstStep.tsx:357:    transcriptionControllerRef.current?.abort()
+  src\FirstStep.tsx:358:    transcriptionControllerRef.current = controller
+  src\FirstStep.tsx:359:    try {
+  src\FirstStep.tsx:360:      const form = new FormData()
+  src\FirstStep.tsx:361:      form.append('file', selected.file, selected.name)
+  src\FirstStep.tsx:362:      form.append('language', language === 'arabic' ? 'ar' : 'en')
+  src\FirstStep.tsx:363:      form.append('clip_length', clipLength)
+  src\FirstStep.tsx:364:      form.append('ratio', aspectRatio)
+  src\FirstStep.tsx:365:      const apiBase = API_BASE
+  src\FirstStep.tsx:366:      const response = await fetch(`${apiBase}/api/jobs`, {
+  src\FirstStep.tsx:367:        method: 'POST',
+  src\FirstStep.tsx:368:        body: form,
+  src\FirstStep.tsx:369:        signal: controller.signal,
+  src\FirstStep.tsx:370:        headers: { Authorization: `Bearer ${authToken}` },
+  src\FirstStep.tsx:371:      })
+  src\FirstStep.tsx:372:      if (response.status === 401 || response.status === 403) {
+  src\FirstStep.tsx:373:        localStorage.removeItem('clipanything_token')
+  src\FirstStep.tsx:374:        setAuthToken(null)
+  src\FirstStep.tsx:375:        throw new Error('Your session expired. Please sign in again.')
+  src\FirstStep.tsx:376:      }
+  src\FirstStep.tsx:377:      if (!response.ok) throw new Error((await response.text()) || `Upload failed (${response.status})`)
+> src\FirstStep.tsx:378:      const created = await response.json() as { id: string; status_url: string }
+> src\FirstStep.tsx:379:      setServerJob({ id: created.id, step: 'queued', message: 'Uploaded. Waiting for your server�', progress: 0 })
+> src\FirstStep.tsx:380:      const statusUrl = `${apiBase}${created.status_url}`
+  src\FirstStep.tsx:381:      while (!controller.signal.aborted) {
+  src\FirstStep.tsx:382:        await new Promise(resolve => window.setTimeout(resolve, 2000))
+  src\FirstStep.tsx:383:        const statusResponse = await fetch(statusUrl, {
+  src\FirstStep.tsx:384:          signal: controller.signal,
+  src\FirstStep.tsx:385:          headers: { Authorization: `Bearer ${authToken}` },
+  src\FirstStep.tsx:386:        })
+  src\FirstStep.tsx:387:        if (statusResponse.status === 401 || statusResponse.status === 403) {
+  src\FirstStep.tsx:388:          localStorage.removeItem('clipanything_token')
+  src\FirstStep.tsx:389:          setAuthToken(null)
+  src\FirstStep.tsx:390:          throw new Error('Your session expired. Please sign in again.')
+  src\FirstStep.tsx:391:        }
+  src\FirstStep.tsx:392:        if (!statusResponse.ok) throw new Error(`Could not read job status (${statusResponse.status})`)
+  src\FirstStep.tsx:393:        const status = await statusResponse.json() as { id:string; step:string; message:string; progress:number; download?:string; error?:string; results?:Array<{name:string;start:number;end:number;duration:number;text:string}> }
+> src\FirstStep.tsx:394:        setServerJob(status)
+  src\FirstStep.tsx:395:        if (status.step === 'done') break
+  src\FirstStep.tsx:396:        if (status.step === 'error') throw new Error(status.error || status.message || 'Server processing failed.')
+  src\FirstStep.tsx:397:      }
+  src\FirstStep.tsx:398:    } catch (reason) {
+  src\FirstStep.tsx:399:      if (!controller.signal.aborted) setServerError(reason instanceof Error ? reason.message : 'Could not process this video on the server.')
+  src\FirstStep.tsx:400:    } finally {
+  src\FirstStep.tsx:401:      if (transcriptionControllerRef.current === controller) transcriptionControllerRef.current = null
+  src\FirstStep.tsx:402:      setServerBusy(false)
+  src\FirstStep.tsx:403:    }
+  src\FirstStep.tsx:404:  }, [selected, serverBusy, language, clipLength, aspectRatio, authToken])
+  src\FirstStep.tsx:405:
+  src\FirstStep.tsx:406:  const runTranscription = useCallback(async (
+  src\FirstStep.tsx:407:    file: File,
+  src\FirstStep.tsx:408:    spokenLanguage: Language,
+  src\FirstStep.tsx:409:    preference: DevicePreference,
+  src\FirstStep.tsx:410:    modelId: WhisperModelId,
+  src\FirstStep.tsx:411:  ) => {
+  src\FirstStep.tsx:412:    transcriptionControllerRef.current?.abort()
+  src\FirstStep.tsx:413:    const controller = new AbortController()
+  src\FirstStep.tsx:414:    transcriptionControllerRef.current = controller
+  src\FirstStep.tsx:415:    setView({ status: 'running', phase: 'device', message: 'Checking for a real WebGPU device…', fraction: 0.01, result: null, error: '' })
+  src\FirstStep.tsx:416:    try {
+  src\FirstStep.tsx:417:      const result = await transcribeUploadedVideo(file, {
+  src\FirstStep.tsx:418:        language: spokenLanguage,
+  src\FirstStep.tsx:419:        device: preference,
+  src\FirstStep.tsx:457:
+  src\FirstStep.tsx:458:  const acceptFile = useCallback((file?: File, fromLink = false) => {
+  src\FirstStep.tsx:459:    if (!file) return
+  src\FirstStep.tsx:460:    if (!isVideoFile(file)) {
+  src\FirstStep.tsx:461:      setError('Please choose a video file.')
+  src\FirstStep.tsx:462:      return
+  src\FirstStep.tsx:463:    }
+  src\FirstStep.tsx:464:    if (file.size > MAX_FILE_BYTES) {
+  src\FirstStep.tsx:465:      setError('That video is larger than 500 MB. Please choose a smaller file.')
+  src\FirstStep.tsx:466:      return
+  src\FirstStep.tsx:467:    }
+  src\FirstStep.tsx:468:    transcriptionControllerRef.current?.abort()
+> src\FirstStep.tsx:469:    setServerJob(null)
+  src\FirstStep.tsx:470:    setServerError('')
+  src\FirstStep.tsx:471:    setServerBusy(false)
+  src\FirstStep.tsx:472:    highlightControllerRef.current?.abort()
+  src\FirstStep.tsx:473:    onlineControllerRef.current?.abort()
+  src\FirstStep.tsx:474:    clipControllerRef.current?.abort()
+  src\FirstStep.tsx:475:    onlineControllerRef.current = null
+  src\FirstStep.tsx:476:    clipControllerRef.current = null
+  src\FirstStep.tsx:477:    releaseUrl()
+  src\FirstStep.tsx:478:    revokeExportUrl()
+  src\FirstStep.tsx:479:    setExportedClip(null)
+  src\FirstStep.tsx:480:    const url = URL.createObjectURL(file)
+  src\FirstStep.tsx:481:    objectUrlRef.current = url
+  src\FirstStep.tsx:482:    setSelected({ name: file.name, size: file.size, url, file, duration: 0, width: 0, height: 0 })
+  src\FirstStep.tsx:483:    setPlaying(false)
+  src\FirstStep.tsx:484:    setMuted(false)
+  src\FirstStep.tsx:485:    setCurrentTime(0)
+  src\FirstStep.tsx:486:    setPreviewError('')
+  src\FirstStep.tsx:487:    setError('')
+  src\FirstStep.tsx:488:    if (!fromLink) {
+  src\FirstStep.tsx:489:      setOnlineStatus('')
+  src\FirstStep.tsx:490:      setOnlineError('')
+  src\FirstStep.tsx:491:    }
+  src\FirstStep.tsx:492:    setHighlightView(IDLE_HIGHLIGHTS)
+  src\FirstStep.tsx:493:    setHighlightClips([])
+  src\FirstStep.tsx:494:    setSelectedClipId(null)
+  src\FirstStep.tsx:527:    setOnlineError('')
+  src\FirstStep.tsx:528:    setOnlineStatus(isYouTube
+  src\FirstStep.tsx:529:      ? 'Sending YouTube link to your AWS server...'
+  src\FirstStep.tsx:530:      : 'Preparing online video import...')
+  src\FirstStep.tsx:531:
+  src\FirstStep.tsx:532:    let serverSide = false
+  src\FirstStep.tsx:533:
+  src\FirstStep.tsx:534:    try {
+  src\FirstStep.tsx:535:      if (isYouTube) {
+  src\FirstStep.tsx:536:        serverSide = true
+  src\FirstStep.tsx:537:        setServerBusy(true)
+  src\FirstStep.tsx:538:        setServerError('')
+> src\FirstStep.tsx:539:        setServerJob(null)
+  src\FirstStep.tsx:540:
+  src\FirstStep.tsx:541:        const form = new FormData()
+  src\FirstStep.tsx:542:        form.append('url', url)
+  src\FirstStep.tsx:543:        form.append('language', language === 'arabic' ? 'ar' : 'en')
+  src\FirstStep.tsx:544:        form.append('clip_length', clipLength)
+  src\FirstStep.tsx:545:        form.append('ratio', aspectRatio)
+  src\FirstStep.tsx:546:
+  src\FirstStep.tsx:547:        const response = await fetch(`${API_BASE}/api/jobs/youtube`, {
+  src\FirstStep.tsx:548:          method: 'POST',
+  src\FirstStep.tsx:549:          body: form,
+  src\FirstStep.tsx:550:          signal: controller.signal,
+  src\FirstStep.tsx:551:          headers: { Authorization: `Bearer ${authToken}` },
+  src\FirstStep.tsx:552:        })
+  src\FirstStep.tsx:553:
+  src\FirstStep.tsx:554:        if (response.status === 401 || response.status === 403) {
+  src\FirstStep.tsx:555:          localStorage.removeItem('clipanything_token')
+  src\FirstStep.tsx:556:          setAuthToken(null)
+  src\FirstStep.tsx:557:          throw new Error('Your session expired. Please sign in again.')
+  src\FirstStep.tsx:558:        }
+  src\FirstStep.tsx:559:
+  src\FirstStep.tsx:560:        if (!response.ok) {
+  src\FirstStep.tsx:561:          const body = await response.text()
+  src\FirstStep.tsx:562:          let message = body
+  src\FirstStep.tsx:563:          try {
+  src\FirstStep.tsx:564:            const parsed = JSON.parse(body)
+  src\FirstStep.tsx:565:            message = parsed.detail || body
+  src\FirstStep.tsx:566:          } catch {
+  src\FirstStep.tsx:567:            // Keep the original response text.
+  src\FirstStep.tsx:568:          }
+  src\FirstStep.tsx:569:          throw new Error(message || `YouTube request failed (${response.status})`)
+  src\FirstStep.tsx:570:        }
+  src\FirstStep.tsx:571:
+> src\FirstStep.tsx:572:        const created = await response.json() as { id: string; status_url: string }
+  src\FirstStep.tsx:573:        setOnlineUrl('')
+> src\FirstStep.tsx:574:        setServerJob({
+  src\FirstStep.tsx:575:          id: created.id,
+  src\FirstStep.tsx:576:          step: 'queued',
+  src\FirstStep.tsx:577:          message: 'YouTube link accepted. Waiting for your server...',
+  src\FirstStep.tsx:578:          progress: 0,
+  src\FirstStep.tsx:579:        })
+  src\FirstStep.tsx:580:
+> src\FirstStep.tsx:581:        const statusUrl = `${API_BASE}${created.status_url}`
+  src\FirstStep.tsx:582:
+  src\FirstStep.tsx:583:        while (!controller.signal.aborted) {
+  src\FirstStep.tsx:584:          await new Promise(resolve => window.setTimeout(resolve, 2000))
+  src\FirstStep.tsx:585:
+  src\FirstStep.tsx:586:          if (controller.signal.aborted) break
+  src\FirstStep.tsx:587:
+  src\FirstStep.tsx:588:          const statusResponse = await fetch(statusUrl, {
+  src\FirstStep.tsx:589:            signal: controller.signal,
+  src\FirstStep.tsx:590:            headers: { Authorization: `Bearer ${authToken}` },
+  src\FirstStep.tsx:591:          })
+  src\FirstStep.tsx:592:
+  src\FirstStep.tsx:593:          if (statusResponse.status === 401 || statusResponse.status === 403) {
+  src\FirstStep.tsx:594:            localStorage.removeItem('clipanything_token')
+  src\FirstStep.tsx:595:            setAuthToken(null)
+  src\FirstStep.tsx:596:            throw new Error('Your session expired. Please sign in again.')
+  src\FirstStep.tsx:597:          }
+  src\FirstStep.tsx:598:
+  src\FirstStep.tsx:599:          if (!statusResponse.ok) {
+  src\FirstStep.tsx:600:            throw new Error(`Could not read job status (${statusResponse.status})`)
+  src\FirstStep.tsx:601:          }
+  src\FirstStep.tsx:602:
+  src\FirstStep.tsx:603:          const status = await statusResponse.json() as {
+  src\FirstStep.tsx:604:            id: string
+  src\FirstStep.tsx:605:            step: string
+  src\FirstStep.tsx:606:            message: string
+  src\FirstStep.tsx:607:            progress: number
+  src\FirstStep.tsx:608:            download?: string
+  src\FirstStep.tsx:609:            error?: string
+  src\FirstStep.tsx:610:            results?: Array<{name:string;start:number;end:number;duration:number;text:string}>
+  src\FirstStep.tsx:611:          }
+  src\FirstStep.tsx:612:
+> src\FirstStep.tsx:613:          setServerJob(status)
+  src\FirstStep.tsx:614:          setOnlineStatus(status.message)
+  src\FirstStep.tsx:615:
+  src\FirstStep.tsx:616:          if (status.step === 'done') {
+  src\FirstStep.tsx:617:            setOnlineStatus('YouTube video processed successfully on your AWS server.')
+  src\FirstStep.tsx:618:            break
+  src\FirstStep.tsx:619:          }
+  src\FirstStep.tsx:620:
+  src\FirstStep.tsx:621:          if (status.step === 'error' || status.step === 'interrupted') {
+  src\FirstStep.tsx:622:            throw new Error(status.error || status.message || 'YouTube processing failed.')
+  src\FirstStep.tsx:623:          }
+  src\FirstStep.tsx:624:        }
+  src\FirstStep.tsx:625:      } else {
+  src\FirstStep.tsx:626:        const result = await importOnlineVideo({
+  src\FirstStep.tsx:627:          url,
+  src\FirstStep.tsx:628:          settings: onlineSettings,
+  src\FirstStep.tsx:629:          signal: controller.signal,
+  src\FirstStep.tsx:630:          onStatus: message => setOnlineStatus(message),
+  src\FirstStep.tsx:631:        })
+  src\FirstStep.tsx:632:
+  src\FirstStep.tsx:633:        if (controller.signal.aborted) return
+  src\FirstStep.tsx:634:        if (onlineControllerRef.current === controller) onlineControllerRef.current = null
+  src\FirstStep.tsx:635:
+  src\FirstStep.tsx:636:        setOnlineUrl('')
+  src\FirstStep.tsx:637:        acceptFile(result.file, true)
+  src\FirstStep.tsx:638:
+  src\FirstStep.tsx:1060:          />
+  src\FirstStep.tsx:1061:        </label>
+  src\FirstStep.tsx:1062:        <label className="youtube-import__field">
+  src\FirstStep.tsx:1063:          <span>CORS proxy for direct links (optional)</span>
+  src\FirstStep.tsx:1064:          <input
+  src\FirstStep.tsx:1065:            type="url"
+  src\FirstStep.tsx:1066:            value={onlineSettings.proxyEndpoint}
+  src\FirstStep.tsx:1067:            onChange={event => patchOnlineSettings({ proxyEndpoint: event.target.value })}
+  src\FirstStep.tsx:1068:          />
+  src\FirstStep.tsx:1069:        </label>
+  src\FirstStep.tsx:1070:      </details>
+  src\FirstStep.tsx:1071:      {onlineStatus && <p className="youtube-import__status" role="status" aria-live="polite">{onlineStatus}</p>}
+> src\FirstStep.tsx:1072:      {!selected && serverJob && (
+  src\FirstStep.tsx:1073:        <div className="ai-progress" role="status" aria-live="polite">
+  src\FirstStep.tsx:1074:          <div className="ai-progress__meta">
+> src\FirstStep.tsx:1075:            <span>{serverJob.message}</span>
+> src\FirstStep.tsx:1076:            <span>{Math.round(serverJob.progress * 100)}%</span>
+  src\FirstStep.tsx:1077:          </div>
+  src\FirstStep.tsx:1078:          <div className="ai-progress__track">
+> src\FirstStep.tsx:1079:            <div style={{ width: `${serverJob.progress * 100}%` }} />
+  src\FirstStep.tsx:1080:          </div>
+> src\FirstStep.tsx:1081:          <p className="ai-hint">Stage: {serverJob.step}</p>
+> src\FirstStep.tsx:1082:          {serverJob.step === 'done' && serverJob.download && (
+  src\FirstStep.tsx:1083:            <div className="ai-result">
+  src\FirstStep.tsx:1084:              <strong>Processing complete</strong>
+> src\FirstStep.tsx:1085:              <p className="ai-hint">{serverJob.results?.length ?? 0} clips rendered on your server.</p>
+> src\FirstStep.tsx:1086:              <button type="button" className="glass-btn glass-btn--primary" onClick={() => void downloadServerResult()}>
+  src\FirstStep.tsx:1087:                Download all clips (.zip)
+  src\FirstStep.tsx:1088:              </button>
+  src\FirstStep.tsx:1089:            </div>
+  src\FirstStep.tsx:1090:          )}
+  src\FirstStep.tsx:1091:        </div>
+  src\FirstStep.tsx:1092:      )}
+  src\FirstStep.tsx:1093:      {onlineError && <p className="youtube-import__error" role="alert">{onlineError}</p>}
+  src\FirstStep.tsx:1094:    </form>
+  src\FirstStep.tsx:1095:  )
+  src\FirstStep.tsx:1096:
+  src\FirstStep.tsx:1097:  if (authChecking) {
+  src\FirstStep.tsx:1098:    return <div className="auth-screen"><p>Checking your session�</p></div>
+  src\FirstStep.tsx:1099:  }
+  src\FirstStep.tsx:1100:
+  src\FirstStep.tsx:1101:  if (!authToken) {
+  src\FirstStep.tsx:1102:    return <AuthScreen onAuthenticated={setAuthToken} />
+  src\FirstStep.tsx:1103:  }
+  src\FirstStep.tsx:1104:
+  src\FirstStep.tsx:1105:  return (
+  src\FirstStep.tsx:1106:    <div className="first-step-app">
+  src\FirstStep.tsx:1107:      <header className="topbar">
+  src\FirstStep.tsx:1108:        <div className="topbar__side topbar__side--left">
+  src\FirstStep.tsx:1109:          <button
+  src\FirstStep.tsx:1110:            type="button"
+  src\FirstStep.tsx:1111:            className="glass-btn glass-btn--upgrade"
+  src\FirstStep.tsx:1142:        await fetch(`${API_BASE}/api/auth/logout`, {
+  src\FirstStep.tsx:1143:          method: 'POST',
+  src\FirstStep.tsx:1144:          headers: {
+  src\FirstStep.tsx:1145:            Authorization: `Bearer ${token}`,
+  src\FirstStep.tsx:1146:          },
+  src\FirstStep.tsx:1147:        })
+  src\FirstStep.tsx:1148:      }
+  src\FirstStep.tsx:1149:    } catch {
+  src\FirstStep.tsx:1150:      // Local logout must still work if the server is unavailable.
+  src\FirstStep.tsx:1151:    } finally {
+  src\FirstStep.tsx:1152:      localStorage.removeItem('clipanything_token')
+  src\FirstStep.tsx:1153:      setAuthToken(null)
+> src\FirstStep.tsx:1154:      setServerJob(null)
+  src\FirstStep.tsx:1155:      setServerError('')
+  src\FirstStep.tsx:1156:      setPanel(null)
+  src\FirstStep.tsx:1157:    }
+  src\FirstStep.tsx:1158:  }}
+  src\FirstStep.tsx:1159:>
+  src\FirstStep.tsx:1160:  Sign out
+  src\FirstStep.tsx:1161:</button>
+  src\FirstStep.tsx:1162:        </div>
+  src\FirstStep.tsx:1163:      </header>
+  src\FirstStep.tsx:1164:
+  src\FirstStep.tsx:1165:      <main className="stage">
+  src\FirstStep.tsx:1166:        <section
+  src\FirstStep.tsx:1167:          className={`upload-card${dragging ? ' is-dragging' : ''}${selected ? ' has-file' : ''}`}
+  src\FirstStep.tsx:1168:          role="group"
+  src\FirstStep.tsx:1169:          aria-label="Choose a video to upload"
+  src\FirstStep.tsx:1170:          tabIndex={0}
+  src\FirstStep.tsx:1171:          onClick={onCardClick}
+  src\FirstStep.tsx:1172:          onKeyDown={onCardKeyDown}
+  src\FirstStep.tsx:1173:          {...tiltHandlers}
+  src\FirstStep.tsx:1174:          onDragEnter={event => { event.preventDefault(); setDragging(true) }}
+  src\FirstStep.tsx:1175:          onDragOver={event => { event.preventDefault(); setDragging(true) }}
+  src\FirstStep.tsx:1176:          onDragLeave={event => { event.preventDefault(); setDragging(false) }}
+  src\FirstStep.tsx:1177:          onDrop={onDrop}
+  src\FirstStep.tsx:1178:        >
+  src\FirstStep.tsx:1179:          <div className="upload-card__inner">
+  src\FirstStep.tsx:1251:
+  src\FirstStep.tsx:1252:                <div className="ai-inline server-processing" onClick={event => event.stopPropagation()}>
+  src\FirstStep.tsx:1253:                  <div className="ai-inline__head">
+  src\FirstStep.tsx:1254:                    <span className="ai-eyebrow">SERVER-SIDE VIDEO PROCESSING</span>
+  src\FirstStep.tsx:1255:                    <span className="backend-pill"><span className="backend-dot" />YOUR SERVER · CPU ONLY</span>
+  src\FirstStep.tsx:1256:                  </div>
+  src\FirstStep.tsx:1257:                  <div className="ai-inline__settings">
+  src\FirstStep.tsx:1258:                    <label className="ai-field"><span>Language</span><select value={language} onChange={event => setLanguage(event.target.value as Language)} disabled={serverBusy}><option value="english">English</option><option value="arabic">العربية · 
+Arabic</option></select></label>
+  src\FirstStep.tsx:1259:                    <label className="ai-field"><span>Clip length</span><select value={clipLength} onChange={event => setClipLength(event.target.value as ClipLengthPreset)} disabled={serverBusy}>{(Object.keys(CLIP_LENGTH_PRESETS) as ClipLengthPreset[]).map(key => <option 
+key={key} value={key}>{CLIP_LENGTH_PRESETS[key].label}</option>)}</select></label>
+  src\FirstStep.tsx:1260:                    <label className="ai-field ai-field--ratio"><span>Output ratio</span><select value={aspectRatio} onChange={event => setAspectRatio(event.target.value as UploadAspectRatio)} disabled={serverBusy}>{UPLOAD_ASPECT_RATIOS.map(ratio => <option key={ratio} 
+value={ratio}>{ASPECT_RATIO_LABELS[ratio]}</option>)}</select></label>
+  src\FirstStep.tsx:1261:                  </div>
+  src\FirstStep.tsx:1262:                  <p className="ai-hint">Your video is uploaded to our processing server. Transcription, clip selection and rendering run there — not on this device. One job is processed at a time.</p>
+> src\FirstStep.tsx:1263:                  {!serverJob && <button type="button" className="glass-btn glass-btn--primary" disabled={serverBusy} onClick={() => void startServerProcessing()}>{serverBusy ? 'Uploading…' : 'Upload & process on server'}</button>}
+> src\FirstStep.tsx:1264:                  {serverJob && <div className="ai-progress" role="status" aria-live="polite"><div className="ai-progress__meta"><span>{serverJob.message}</span><span>{Math.round(serverJob.progress * 100)}%</span></div><div className="ai-progress__track"><div 
+style={{width:`${serverJob.progress * 100}%`}} /></div><p className="ai-hint">Stage: {serverJob.step}</p></div>}
+> src\FirstStep.tsx:1265:                  {serverError && <p className="upload-error" role="alert">{serverError}<button type="button" className="glass-btn glass-btn--small" onClick={() => void startServerProcessing()}>Retry</button></p>}
+> src\FirstStep.tsx:1266:                  {serverJob?.step === 'done' && serverJob.download && <div className="ai-result"><strong>Processing complete</strong><p className="ai-hint">{serverJob.results?.length ?? 0} clips rendered on your server.</p><button type="button" className="glass-btn 
+glass-btn--primary" onClick={() => void downloadServerResult()}>Download all clips (.zip)</button></div>}
+  src\FirstStep.tsx:1267:                </div>
+  src\FirstStep.tsx:1268:                {false && (
+  src\FirstStep.tsx:1269:                <div className="ai-inline" onClick={event => event.stopPropagation()}>
+  src\FirstStep.tsx:1270:
+  src\FirstStep.tsx:1271:                  <div className="ai-inline__head">
+  src\FirstStep.tsx:1272:                    <span className="ai-eyebrow">LOCAL AI · HUGGING FACE WHISPER</span>
+  src\FirstStep.tsx:1273:                    <span className={`backend-pill${view.result?.backend === 'webgpu' ? ' is-gpu' : ''}`}>
+  src\FirstStep.tsx:1274:                      <span className="backend-dot" aria-hidden="true" />{backendLabel}
+  src\FirstStep.tsx:1275:                    </span>
+  src\FirstStep.tsx:1276:                  </div>
+  src\FirstStep.tsx:1277:
+  src\FirstStep.tsx:1278:                  <div className="ai-inline__settings">
+  src\FirstStep.tsx:1279:                    <label className="ai-field">
+  src\FirstStep.tsx:1280:                      <span>Model</span>
+  src\FirstStep.tsx:1281:                      <select value={model} onChange={event => setModel(event.target.value as WhisperModelId)}>
+  src\FirstStep.tsx:1282:                        {(Object.keys(WHISPER_MODELS) as WhisperModelId[]).map(id => (
+  src\FirstStep.tsx:1283:                          <option key={id} value={id}>{WHISPER_MODELS[id].label}</option>
+  src\FirstStep.tsx:1284:                        ))}
+  src\FirstStep.tsx:1285:                      </select>
+  src\FirstStep.tsx:1286:                    </label>
+  src\FirstStep.tsx:1287:                    <label className="ai-field">
+  src\FirstStep.tsx:1288:                      <span>Language</span>
+  src\FirstStep.tsx:1289:                      <select value={language} onChange={event => setLanguage(event.target.value as Language)}>
+  src\FirstStep.tsx:1290:                        <option value="english">English</option>
+  src\FirstStep.tsx:1291:                        <option value="arabic">العربية · Arabic</option>
+  src\FirstStep.tsx:1621:            <h2 id="panel-title">{panel === 'upgrade' ? 'Upgrade' : 'Profile'}</h2>
+  src\FirstStep.tsx:1622:            {panel === 'upgrade' ? (
+  src\FirstStep.tsx:1623:              <p>Account and billing integration are not configured in this deployment.</p>
+  src\FirstStep.tsx:1624:            ) : (
+  src\FirstStep.tsx:1625:              <p>Videos are uploaded to the configured processing server when you start a job.</p>
+  src\FirstStep.tsx:1626:            )}
+  src\FirstStep.tsx:1627:            <button type="button" className="glass-btn glass-btn--close" onClick={() => setPanel(null)}>Close</button>
+  src\FirstStep.tsx:1628:          </div>
+  src\FirstStep.tsx:1629:        </div>
+  src\FirstStep.tsx:1630:      )}
+  src\FirstStep.tsx:1631:
+  src\FirstStep.tsx:1632:      {finalStudio && (
+> src\FirstStep.tsx:1633:        <FinalVideoStudio
+  src\FirstStep.tsx:1634:          key={finalStudio.key}
+  src\FirstStep.tsx:1635:          sourceBlob={finalStudio.blob}
+  src\FirstStep.tsx:1636:          cues={finalStudio.cues}
+  src\FirstStep.tsx:1637:          clipStart={finalStudio.start}
+  src\FirstStep.tsx:1638:          clipEnd={finalStudio.end}
+  src\FirstStep.tsx:1639:          width={finalStudio.width}
+  src\FirstStep.tsx:1640:          height={finalStudio.height}
+  src\FirstStep.tsx:1641:          fileName={finalStudio.fileName}
+  src\FirstStep.tsx:1642:          onClose={closeFinalStudio}
+  src\FirstStep.tsx:1643:        />
+  src\FirstStep.tsx:1644:      )}
+  src\FirstStep.tsx:1645:    </div>
+  src\FirstStep.tsx:1646:  )
+  src\FirstStep.tsx:1647:}
+  src\FirstStep.tsx:1648:
+  src\FirstStep.tsx:1649:
+  src\FirstStep.tsx:1650:
+  src\FirstStep.tsx:1651:
+  src\FirstStep.tsx:1652:
+  src\FirstStep.tsx:1653:
+  src\FirstStep.tsx:1654:
+  src\FirstStep.tsx:1655:
+  src\FirstStep.tsx:1656:
+
+
+
