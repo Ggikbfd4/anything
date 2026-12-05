@@ -1,0 +1,14 @@
+fastapi==0.121.3
+uvicorn[standard]==0.38.0
+python-multipart==0.0.20
+faster-whisper==1.2.1
+SQLAlchemy==2.1.9
+python-jose[cryptography]==3.5.0
+passlib==1.9.6
+bcrypt==5.1.0
+email-validator==2.4.0
+yt-dlp==2026.11.23
+opencv-contrib-python==5.1.0.95
+mediapipe==1.2.3
+onnxruntime==1.32.0
+numpy==2.4.6

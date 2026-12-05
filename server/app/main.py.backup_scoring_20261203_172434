@@ -1,0 +1,443 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = Path(os.getenv("CLIP_DATA_DIR", ROOT / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
+MAX_UPLOAD = int(os.getenv("MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "tiny")
+CPU_THREADS = max(1, int(os.getenv("CPU_THREADS", "2")))
+MAX_PENDING_JOBS = max(1, int(os.getenv("MAX_PENDING_JOBS", "3")))
+JOB_RETENTION_HOURS = max(1, int(os.getenv("JOB_RETENTION_HOURS", "24")))
+
+app = FastAPI(title="ClipAnything Processing API", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"]
+)
+
+# Exactly one worker: heavy CPU stages never overlap on the 2-vCPU host.
+executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-job")
+lock = threading.Lock()
+jobs: dict[str, dict[str, Any]] = {}
+
+# Remove abandoned job folders from previous API runs. Job metadata is deliberately
+# in-memory; clients should treat a server restart as an interrupted job.
+cutoff = time.time() - JOB_RETENTION_HOURS * 3600
+for old_folder in DATA.iterdir():
+    try:
+        if old_folder.is_dir() and old_folder.stat().st_mtime < cutoff:
+            shutil.rmtree(old_folder, ignore_errors=True)
+    except OSError:
+        pass
+whisper_instance = None
+whisper_lock = threading.Lock()
+
+STEPS = [
+    ("queued", "Waiting in queue"),
+    ("probe", "Reading video information"),
+    ("audio", "Extracting audio"),
+    ("transcribe", "Transcribing speech (CPU)"),
+    ("vision", "Analyzing faces and objects (CPU)"),
+    ("highlights", "Finding clip boundaries"),
+    ("render", "Rendering clips (CPU)"),
+    ("package", "Preparing downloads"),
+    ("done", "Completed"),
+]
+
+
+def update(job_id: str, step: str, message: str, progress: float, **extra: Any) -> None:
+    with lock:
+        if job_id in jobs:
+            jobs[job_id].update({"step": step, "message": message, "progress": progress, **extra})
+
+
+def run(cmd: list[str]) -> str:
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=6 * 60 * 60)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "Command failed")[-3000:]
+        raise RuntimeError(detail)
+    return result.stdout.strip()
+
+
+def probe(path: Path) -> dict[str, Any]:
+    raw = run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", str(path)])
+    data = json.loads(raw)
+    video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    if not video:
+        raise RuntimeError("The uploaded file does not contain a video stream.")
+    duration = float(data.get("format", {}).get("duration", 0))
+    if duration <= 0:
+        raise RuntimeError("Could not determine the video duration.")
+    return {"duration": duration, "width": int(video.get("width", 0)), "height": int(video.get("height", 0))}
+
+
+def transcribe(audio_path: Path, language: str) -> list[dict[str, Any]]:
+    global whisper_instance
+    with whisper_lock:
+        if whisper_instance is None:
+            from faster_whisper import WhisperModel
+            whisper_instance = WhisperModel(
+                WHISPER_MODEL,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=CPU_THREADS,
+                num_workers=1,
+            )
+        model = whisper_instance
+    lang = None if language == "auto" else language
+    segments, _info = model.transcribe(
+        str(audio_path), language=lang, beam_size=1, best_of=1,
+        vad_filter=True, word_timestamps=False,
+    )
+    return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segments if s.text.strip()]
+
+
+def choose_highlights(segments: list[dict[str, Any]], duration: float, clip_length: str) -> list[dict[str, Any]]:
+    bounds = {"short": (15, 30), "medium": (30, 60), "long": (60, 90)}[clip_length]
+    minimum, maximum = bounds
+    if not segments:
+        return []
+    # Build contiguous speech windows from actual transcript segments; no fabricated AI scores.
+    candidates: list[dict[str, Any]] = []
+    start_idx = 0
+    while start_idx < len(segments):
+        start = segments[start_idx]["start"]
+        end_idx = start_idx
+        while end_idx + 1 < len(segments) and segments[end_idx + 1]["end"] - start <= maximum:
+            end_idx += 1
+        end = min(duration, segments[end_idx]["end"])
+        if end - start >= minimum:
+            text = " ".join(s["text"] for s in segments[start_idx:end_idx + 1]).strip()
+            candidates.append({"start": max(0, start), "end": end, "text": text})
+            start_idx = end_idx + 1
+        else:
+            start_idx += 1
+    # If the source is shorter than the selected minimum, keep the actual full speech span.
+    if not candidates and segments and duration <= maximum:
+        start, end = max(0, segments[0]["start"]), min(duration, segments[-1]["end"])
+        if end > start:
+            candidates.append({"start": start, "end": end, "text": " ".join(s["text"] for s in segments)})
+    # Limit disk and CPU use; clips are sequentially encoded below.
+    return candidates[:5]
+
+
+def srt_time(seconds: float) -> str:
+    ms = max(0, round(seconds * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+
+
+def write_srt(path: Path, segments: list[dict[str, Any]], start: float, end: float) -> None:
+    lines: list[str] = []
+    index = 1
+    for seg in segments:
+        a, b = max(start, seg["start"]), min(end, seg["end"])
+        if b <= a:
+            continue
+        lines.extend([str(index), f"{srt_time(a-start)} --> {srt_time(b-start)}", seg["text"], ""])
+        index += 1
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def render_clip(source: Path, target: Path, subtitle: Path, start: float, end: float, ratio: str) -> None:
+    dimensions = {"9:16": "1080:1920", "16:9": "1920:1080", "4:5": "1080:1350"}
+    size = dimensions[ratio]
+    subtitle_path = subtitle.resolve().as_posix()
+    subtitle_path = subtitle_path.replace(":", r"\:")
+    subtitle_path = subtitle_path.replace("'", r"\'")
+    vf = (
+        f"scale={size}:force_original_aspect_ratio=increase,"
+        f"crop={size},setsar=1,"
+        f"subtitles=filename='{subtitle_path}'"
+    )
+    run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.3f}",
+        "-i", str(source), "-t", f"{end-start:.3f}", "-vf", vf,
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27", "-threads", str(CPU_THREADS),
+        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(target),
+    ])
+
+
+
+
+def summarize_vision_for_clip(vision: dict[str, Any], start: float, end: float) -> dict[str, Any]:
+    frames = [
+        frame for frame in vision.get("frames", [])
+        if start <= float(frame.get("time", -1)) <= end
+    ]
+
+    face_tracks = set()
+    object_tracks = set()
+    object_labels: dict[str, int] = {}
+    face_frames = 0
+    object_frames = 0
+
+    for frame in frames:
+        faces = frame.get("faces", [])
+        objects = frame.get("objects", [])
+
+        if faces:
+            face_frames += 1
+        if objects:
+            object_frames += 1
+
+        for face in faces:
+            track_id = face.get("track_id")
+            if track_id is not None:
+                face_tracks.add(track_id)
+
+        for obj in objects:
+            track_id = obj.get("track_id")
+            if track_id is not None:
+                object_tracks.add(track_id)
+
+            label = str(obj.get("label", "unknown"))
+            object_labels[label] = object_labels.get(label, 0) + 1
+
+    ranked_objects = sorted(
+        object_labels.items(),
+        key=lambda item: item[1],
+        reverse=True
+    )
+
+    return {
+        "sampled_frames": len(frames),
+        "frames_with_faces": face_frames,
+        "frames_with_objects": object_frames,
+        "unique_face_tracks": len(face_tracks),
+        "unique_object_tracks": len(object_tracks),
+        "detected_objects": [
+            {"label": label, "detections": count}
+            for label, count in ranked_objects[:8]
+        ],
+    }
+
+def process_job(job_id: str, source: Path, language: str, clip_length: str, ratio: str) -> None:
+    folder = source.parent
+    try:
+        update(job_id, "probe", "Reading video information?", 0.05)
+        meta = probe(source)
+
+        update(job_id, "audio", "Extracting mono 16 kHz audio?", 0.12, video=meta)
+        audio = folder / "audio.wav"
+        run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(source), "-vn", "-ac", "1", "-ar", "16000",
+            "-threads", str(CPU_THREADS), str(audio)
+        ])
+
+        update(
+            job_id, "transcribe",
+            f"Transcribing with Whisper {WHISPER_MODEL} on CPU (INT8)?",
+            0.25
+        )
+        transcript = transcribe(audio, language)
+        (folder / "transcript.json").write_text(
+            json.dumps(transcript, ensure_ascii=False, indent=2),
+            encoding="utf-8"
+        )
+        (folder / "transcript.txt").write_text(
+            "\n".join(s["text"] for s in transcript),
+            encoding="utf-8"
+        )
+
+        update(
+            job_id, "vision",
+            "Analyzing sampled video frames with YOLOX and MediaPipe?",
+            0.40
+        )
+        from app.vision_engine import analyze_video
+
+        vision_interval = max(1.0, meta["duration"] / 60.0)
+        vision = analyze_video(
+            str(source),
+            sample_interval=vision_interval,
+            max_frames=60
+        )
+
+        (folder / "vision.json").write_text(
+            json.dumps(vision, ensure_ascii=False, indent=2),
+            encoding="utf-8"
+        )
+
+        vision_summary = {
+            "engine": vision.get("engine"),
+            "frames_analyzed": vision.get("frames_analyzed", 0),
+            "sample_interval": vision.get("sample_interval"),
+            "duration": vision.get("duration"),
+        }
+
+        update(
+            job_id, "highlights",
+            "Selecting clip windows and attaching visual context?",
+            0.50,
+            transcript_segments=len(transcript),
+            vision=vision_summary
+        )
+
+        clips = choose_highlights(transcript, meta["duration"], clip_length)
+        if not clips:
+            raise RuntimeError(
+                "No usable speech segments were detected. "
+                "Try another language or a video with clearer speech."
+            )
+
+        results = []
+        for index, clip in enumerate(clips, 1):
+            visual = summarize_vision_for_clip(
+                vision, clip["start"], clip["end"]
+            )
+            clip["visual"] = visual
+
+            update(
+                job_id, "render",
+                f"Rendering clip {index} of {len(clips)} (one FFmpeg process at a time)?",
+                0.56 + 0.34 * ((index - 1) / len(clips)),
+                clips=clips
+            )
+
+            subtitle = folder / f"clip-{index}.srt"
+            output = folder / f"clip-{index}.mp4"
+            write_srt(subtitle, transcript, clip["start"], clip["end"])
+            render_clip(
+                source, output, subtitle,
+                clip["start"], clip["end"], ratio
+            )
+
+            results.append({
+                "name": output.name,
+                "start": clip["start"],
+                "end": clip["end"],
+                "duration": clip["end"] - clip["start"],
+                "text": clip["text"],
+                "visual": visual,
+            })
+
+            try:
+                subtitle.unlink()
+            except OSError:
+                pass
+
+        update(
+            job_id, "package",
+            "Packaging rendered clips, transcript and visual analysis?",
+            0.94,
+            results=results
+        )
+
+        archive = folder / "results.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item in results:
+                zf.write(folder / item["name"], item["name"])
+            zf.write(folder / "transcript.txt", "transcript.txt")
+            zf.write(folder / "vision.json", "vision.json")
+
+        update(
+            job_id, "done",
+            "Processing completed successfully.",
+            1.0,
+            results=results,
+            vision=vision_summary,
+            download=f"/api/jobs/{job_id}/download"
+        )
+
+    except Exception as exc:
+        update(job_id, "error", str(exc), 1.0, error=str(exc))
+
+
+
+
+@app.get("/api/health")
+def health():
+    with lock:
+        pending = sum(1 for item in jobs.values() if item.get("step") not in {"done", "error"})
+    return {"status": "ok", "queue_workers": 1, "pending_jobs": pending, "max_pending_jobs": MAX_PENDING_JOBS, "whisper_model": WHISPER_MODEL, "cpu_threads": CPU_THREADS}
+
+
+@app.post("/api/jobs")
+async def create_job(
+    file: UploadFile = File(...),
+    language: str = Form("auto"),
+    clip_length: str = Form("medium"),
+    ratio: str = Form("9:16"),
+):
+    if clip_length not in {"short", "medium", "long"} or ratio not in {"9:16", "16:9", "4:5"} or language not in {"auto", "en", "ar"}:
+        raise HTTPException(400, "Invalid processing options.")
+    suffix = Path(file.filename or "video.mp4").suffix.lower()
+    if suffix not in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ogv", ".ogg", ".mpg", ".mpeg"}:
+        suffix = ".mp4"
+    job_id = uuid.uuid4().hex
+    with lock:
+        pending = sum(1 for item in jobs.values() if item.get("step") not in {"done", "error"})
+        if pending >= MAX_PENDING_JOBS:
+            raise HTTPException(429, "The processing queue is full. Please try again in a few minutes.")
+        # Reserve a queue slot before accepting the upload to avoid concurrent
+        # uploads bypassing the pending-job limit.
+        jobs[job_id] = {"id": job_id, "step": "uploading", "message": "Receiving video upload…", "progress": 0}
+    folder = DATA / job_id
+    folder.mkdir(parents=True)
+    source = folder / f"source{suffix}"
+    total = 0
+    try:
+        with source.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_UPLOAD:
+                    raise HTTPException(413, "Video exceeds the configured upload limit.")
+                out.write(chunk)
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        with lock:
+            jobs.pop(job_id, None)
+        raise
+    if total == 0:
+        shutil.rmtree(folder, ignore_errors=True)
+        with lock:
+            jobs.pop(job_id, None)
+        raise HTTPException(400, "Uploaded file is empty.")
+    with lock:
+        jobs[job_id].update({"step": "queued", "message": "Waiting in the single-worker queue…", "progress": 0, "size": total})
+    executor.submit(process_job, job_id, source, language, clip_length, ratio)
+    return {"id": job_id, "status_url": f"/api/jobs/{job_id}"}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    with lock:
+        item = jobs.get(job_id)
+        if not item:
+            raise HTTPException(404, "Job not found.")
+        return dict(item)
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download_job(job_id: str):
+    with lock:
+        item = jobs.get(job_id)
+    if not item or item.get("step") != "done":
+        raise HTTPException(404, "Results are not ready.")
+    archive = DATA / job_id / "results.zip"
+    if not archive.exists():
+        raise HTTPException(404, "Result archive not found.")
+    return FileResponse(archive, media_type="application/zip", filename=f"clipanything-{job_id[:8]}.zip")

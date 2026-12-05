@@ -1,0 +1,20 @@
+{
+  "name": "ClipAnything — local AI video studio",
+  "short_name": "ClipAnything",
+  "description": "Private, browser-local video analysis, captioning and MP4 export.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1a0d38",
+  "theme_color": "#1a0d38",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

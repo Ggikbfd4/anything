@@ -1,0 +1,200 @@
+/* Automatic post-render caption editor. Scoped so it cannot restyle the upload screen. */
+
+@font-face { font-family: 'Noto Sans Arabic'; src: url('/fonts/NotoSansArabic.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Cairo'; src: url('/fonts/Cairo.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Roboto'; src: url('/fonts/Roboto.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Montserrat'; src: url('/fonts/Montserrat.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('/fonts/Inter.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Oswald'; src: url('/fonts/Oswald.ttf') format('truetype'); font-display: swap; }
+
+.final-studio-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: grid;
+  place-items: center;
+  padding: 2vh 2vw;
+  background: rgba(3, 6, 12, 0.86);
+  backdrop-filter: blur(10px);
+}
+
+.final-studio {
+  width: 92vw;
+  height: 92vh;
+  max-width: 1800px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(120, 220, 255, 0.25);
+  border-radius: 18px;
+  background: linear-gradient(145deg, #0b1220, #070b14 60%, #0a1520);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.7), inset 0 1px rgba(255, 255, 255, 0.06);
+  color: #eaf6ff;
+  font-family: 'Inter', system-ui, sans-serif;
+  outline: none;
+}
+
+.final-studio__header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 16px 22px;
+  border-bottom: 1px solid rgba(140, 210, 255, 0.16);
+  background: rgba(12, 24, 38, 0.7);
+}
+
+.final-studio__header h2 { margin: 3px 0 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+.final-studio__eyebrow { color: #61d8ff; font-size: 11px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
+
+.final-studio__body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(310px, 360px) minmax(0, 1fr);
+}
+
+.final-studio__sidebar {
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px 24px;
+  border-right: 1px solid rgba(140, 210, 255, 0.14);
+  scrollbar-width: thin;
+  scrollbar-color: #23465c transparent;
+}
+
+.final-studio__sidebar details {
+  margin-bottom: 10px;
+  border: 1px solid rgba(140, 210, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.final-studio__sidebar summary {
+  cursor: pointer;
+  padding: 12px 14px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #b9e8ff;
+}
+
+.final-studio__sidebar details[open] summary { border-bottom: 1px solid rgba(140, 210, 255, 0.12); }
+.final-studio__sidebar details > :not(summary) { margin-left: 14px; margin-right: 14px; }
+.final-studio__sidebar details > :last-child { margin-bottom: 14px; }
+
+.final-hint { margin: 10px 0; color: #8fa8ba; font-size: 12px; line-height: 1.5; }
+
+.final-field { display: block; margin: 10px 0; }
+.final-field > span { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; color: #a6c1d2; font-size: 12px; }
+.final-field > span strong { color: #61d8ff; font-size: 11px; }
+
+.final-field select,
+.final-field input[type='number'],
+.cue-row textarea,
+.cue-row input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid rgba(140, 210, 255, 0.2);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: rgba(3, 9, 17, 0.8);
+  color: #eaf6ff;
+  font: inherit;
+  font-size: 12px;
+}
+
+.final-field--slider input[type='range'],
+.final-seek { width: 100%; accent-color: #61d8ff; cursor: pointer; }
+
+.final-checks { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.final-checks label { display: inline-flex; align-items: center; gap: 5px; color: #b9d4e5; font-size: 12px; cursor: pointer; }
+.final-checks input { accent-color: #61d8ff; }
+
+.final-colors { display: grid; gap: 8px; margin: 10px 0; }
+.final-colors label { display: flex; align-items: center; justify-content: space-between; color: #a6c1d2; font-size: 12px; }
+.final-colors input { width: 46px; height: 28px; border: 1px solid rgba(140, 210, 255, 0.2); border-radius: 6px; background: transparent; cursor: pointer; }
+
+.cue-list { display: grid; gap: 8px; margin: 10px 0; max-height: 320px; overflow: auto; }
+.cue-row { padding: 8px; border: 1px solid rgba(140, 210, 255, 0.12); border-radius: 9px; background: rgba(0, 0, 0, 0.2); }
+.cue-row.active { border-color: rgba(97, 216, 255, 0.6); }
+.cue-row__head { display: flex; justify-content: space-between; align-items: center; }
+.cue-row__seek, .cue-row__delete { border: 0; background: none; color: #61d8ff; font-size: 11px; cursor: pointer; }
+.cue-row__delete { color: #ff8f9d; }
+.cue-row textarea { resize: vertical; margin: 6px 0; }
+.cue-row__times { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.cue-row__times label { color: #8fa8ba; font-size: 10px; }
+.cue-row__times input { margin-top: 3px; }
+
+.final-studio__work { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 14px 18px 18px; gap: 12px; }
+
+.final-preview { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+
+/* Fill the available preview area; the video inside uses object-fit: contain
+   so vertical clips stay complete instead of overflowing or being cropped. */
+.final-preview .capite-stage { height: 100%; min-height: 0; }
+
+.final-controls { display: flex; align-items: center; gap: 10px; }
+.final-controls .final-seek { flex: 1; }
+.final-time { min-width: 92px; text-align: right; color: #9fc4d8; font-variant-numeric: tabular-nums; font-size: 12px; }
+
+.final-btn {
+  border: 1px solid rgba(140, 210, 255, 0.22);
+  border-radius: 9px;
+  padding: 9px 14px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #dff2ff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.final-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); border-color: rgba(97, 216, 255, 0.5); }
+.final-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.final-btn--primary { background: linear-gradient(135deg, #2ee6c5, #24a9ff); border-color: transparent; color: #03131a; }
+.final-btn--primary:hover:not(:disabled) { background: linear-gradient(135deg, #55f2d4, #45b8ff); }
+.final-btn--ghost { background: rgba(255, 255, 255, 0.025); }
+
+.final-export {
+  border: 1px solid rgba(140, 210, 255, 0.14);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.final-export__message { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; }
+.final-export__message strong { font-size: 13px; }
+.final-export__message span { color: #8fa8ba; font-size: 11px; }
+.final-progress { height: 6px; margin: 10px 0; overflow: hidden; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+.final-progress span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2ee6c5, #61d8ff); transition: width 180ms ease; }
+.final-export__actions { display: flex; justify-content: flex-end; gap: 8px; }
+.final-error { margin: 0 0 8px; color: #ff9ba9; font-size: 12px; }
+
+/* Two-step merge: render into the MP4 first, then reveal the final download. */
+.final-merge {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid rgba(97, 216, 255, 0.28);
+  border-radius: 12px;
+  background: linear-gradient(160deg, rgba(46, 230, 197, 0.08), rgba(36, 169, 255, 0.05));
+}
+.final-merge h3 { margin: 0; color: #dff8ff; font-size: 13px; letter-spacing: 0.02em; }
+.final-merge .final-hint { margin: 0; }
+.final-merge__status { margin: 0; color: #9fc4d8; font-size: 11px; line-height: 1.45; }
+.final-merge__button { width: 100%; padding: 11px; font-size: 13px; }
+.final-merge__download {
+  border-color: rgba(97, 216, 255, 0.55);
+  background: rgba(97, 216, 255, 0.14);
+  color: #eafaff;
+}
+.final-merge__download:hover:not(:disabled) { background: rgba(97, 216, 255, 0.24); }
+.final-merge__done { margin: 0; color: #6ff0c9; font-size: 11px; line-height: 1.45; }
+
+@media (max-width: 900px) {
+  .final-studio { width: 96vw; height: 96vh; }
+  .final-studio__body { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 38%) minmax(0, 1fr); }
+  .final-studio__sidebar { border-right: 0; border-bottom: 1px solid rgba(140, 210, 255, 0.14); }
+}

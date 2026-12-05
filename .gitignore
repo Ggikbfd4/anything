@@ -1,0 +1,69 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Archives and backups
+*.zip
+*.7z
+*.rar
+
+# Backend virtual environments
+server/.venv/
+server/venv/
+**/__pycache__/
+*.pyc
+
+# Runtime data and generated files
+server/data/
+server/uploads/
+server/jobs/
+
+# Local inspection and generated artifacts
+inspection.txt
+build-activity.log
+attachments/
+capture/
+inbox/
+investigation.cany/
+src/backups/
+
+# Backend runtime and model files
+server/data/
+server/models/
+
+# Backup copies - keep locally, do not publish
+*.backup
+*.backup-*
+*.before-*
+*.auth-backup
+*.youtube-auth-backup
+
+# All backup and pre-change copies
+*backup*
+*.before-*

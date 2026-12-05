@@ -1,0 +1,47 @@
+services:
+  clipanything-api:
+    build: ./server
+    ports:
+      - "8000:8000"
+    environment:
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
+      # Required: generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+      CLIP_JWT_SECRET: "${CLIP_JWT_SECRET:?Set CLIP_JWT_SECRET before starting the API}"
+      CLIP_DATA_DIR: /data
+      CLIP_FONT_DIR: /app/fonts
+      CLIP_VISION_DIR: /app/models/vision
+      WHISPER_MODEL: tiny
+      CPU_THREADS: "2"
+      MAX_UPLOAD_BYTES: "524288000"
+      MAX_PENDING_JOBS: "3"
+      JOB_RETENTION_HOURS: "24"
+      PROJECT_TTL_MINUTES: "30"
+      PRO_PROJECT_TTL_MINUTES: "${PRO_PROJECT_TTL_MINUTES:-1440}"
+      PROJECT_CLEANUP_INTERVAL_SECONDS: "60"
+      # Paddle Billing for the Pro plan. Only the client token is public.
+      PADDLE_ENVIRONMENT: "${PADDLE_ENVIRONMENT:-sandbox}"
+      PADDLE_API_KEY: "${PADDLE_API_KEY:-}"
+      PADDLE_CLIENT_TOKEN: "${PADDLE_CLIENT_TOKEN:-}"
+      PADDLE_PRICE_ID: "${PADDLE_PRICE_ID:-}"
+      PADDLE_WEBHOOK_SECRET: "${PADDLE_WEBHOOK_SECRET:-}"
+      # Rewarded ads for Free downloads (server-to-server verification).
+      REWARDED_AD_PROVIDER: "${REWARDED_AD_PROVIDER:-}"
+      REWARDED_AD_SSV_SECRET: "${REWARDED_AD_SSV_SECRET:-}"
+      # Optional YouTube download settings (see server/README.md).
+      CLIP_YT_COOKIES_BROWSER: "${CLIP_YT_COOKIES_BROWSER:-}"
+      CLIP_YT_JS_RUNTIME: "${CLIP_YT_JS_RUNTIME:-}"
+      # Optional social sign-in; unset keeps the buttons in their
+      # "not configured" state instead of failing.
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      APPLE_CLIENT_ID: "${APPLE_CLIENT_ID:-}"
+      OAUTH_REDIRECT_BASE: "${OAUTH_REDIRECT_BASE:-}"
+      FRONTEND_URL: "${FRONTEND_URL:-http://localhost:5173}"
+    volumes:
+      - clipanything_data:/data
+      - ./server/models:/app/models
+    restart: unless-stopped
+    cpus: 2.0
+    mem_limit: 7g
+volumes:
+  clipanything_data:
