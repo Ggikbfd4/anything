@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "clipanything",
+  "main": "./worker/index.js",
+  "compatibility_date": "2026-12-05",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/api"],
+    "not_found_handling": "single-page-application"
+  }
+}
