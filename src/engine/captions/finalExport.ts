@@ -1,6 +1,6 @@
-import { FFmpeg } from '@ffmpeg/ffmpeg'
-import coreURL from '@ffmpeg/core?url'
-import wasmURL from '@ffmpeg/core/wasm?url'
+﻿import { FFmpeg } from '@ffmpeg/ffmpeg'
+import { loadFFmpegFromR2 } from '../ffmpeg'
+
 import { cancellationError } from '../audio/uploadStatus'
 import { ensureBundledFont, resolveBundledFont, SUBTITLE_FONT_DIR } from '../clips/subtitleFont'
 import type { CaptionCue } from './generator'
@@ -115,25 +115,25 @@ export async function exportFinalCaptionedClip(request: FinalExportRequest): Pro
   signal?.addEventListener('abort', onAbort, { once: true })
   const onProgressEvent = ({ time }: { time: number }) => {
     const fraction = duration > 0 ? time / duration : 0
-    report(0.12 + Math.min(1, Math.max(0, fraction)) * 0.84, 'Burning your captions into the video…')
+    report(0.12 + Math.min(1, Math.max(0, fraction)) * 0.84, 'Burning your captions into the videoâ€¦')
   }
 
   try {
-    report(0.02, 'Loading the local video processor…')
-    await ffmpeg.load({ coreURL, wasmURL })
+    report(0.02, 'Loading the local video processorâ€¦')
+    await loadFFmpegFromR2(ffmpeg)
     check()
     if (assName && assContent) {
-      report(0.05, `Preparing the ${font.label} font…`)
+      report(0.05, `Preparing the ${font.label} fontâ€¦`)
       const ready = await ensureBundledFont(ffmpeg, font)
       if (!ready) throw new Error(`The bundled ${font.label} font could not be loaded for export.`)
       await ffmpeg.writeFile(assName, new Uint8Array(new TextEncoder().encode(assContent)))
     }
     check()
-    report(0.08, 'Preparing the rendered clip…')
+    report(0.08, 'Preparing the rendered clipâ€¦')
     await ffmpeg.writeFile('clip-input.mp4', new Uint8Array(await sourceBlob.arrayBuffer()))
     check()
     ffmpeg.on('progress', onProgressEvent)
-    report(0.12, 'Burning your captions into the video…')
+    report(0.12, 'Burning your captions into the videoâ€¦')
     const exitCode = await ffmpeg.exec(args)
     check()
     if (exitCode !== 0) throw new Error('The final caption render failed. Please try again.')

@@ -5,6 +5,17 @@ env.allowRemoteModels = true
 env.allowLocalModels = false
 env.useBrowserCache = true
 
+const ONNX_WASM_BASE_URL = 'https://pub-01bf0396b8c84b72a86c784886229b8b.r2.dev/onnx/'
+
+const onnxWasm = env.backends.onnx.wasm
+
+if (onnxWasm) {
+  onnxWasm.wasmPaths = {
+    mjs: `${ONNX_WASM_BASE_URL}ort-wasm-simd-threaded.asyncify.mjs`,
+    wasm: `${ONNX_WASM_BASE_URL}ort-wasm-simd-threaded.asyncify.wasm`,
+  }
+}
+
 const workerScope = self as unknown as {
   onmessage: ((event: MessageEvent) => void) | null
   postMessage: (message: unknown) => void
@@ -48,13 +59,13 @@ async function loadWhisper(modelId: string, preference: InferenceBackend | 'auto
   }
 
   const createPipeline = pipeline as any
-  const progress_callback = (data: any) => reportProgress(data.status || 'Downloading Whisper model…', {
+  const progress_callback = (data: any) => reportProgress(data.status || 'Downloading Whisper modelâ€¦', {
     progress: data.progress, file: data.file, model: modelId,
   })
 
   if (preference !== 'wasm') {
     try {
-      reportProgress('Loading Whisper with WebGPU…', { model: modelId })
+      reportProgress('Loading Whisper with WebGPUâ€¦', { model: modelId })
       const gpu = await createPipeline('automatic-speech-recognition', modelId, {
         device: 'webgpu', progress_callback,
       })
@@ -69,7 +80,7 @@ async function loadWhisper(modelId: string, preference: InferenceBackend | 'auto
     }
   }
 
-  reportProgress('Loading Whisper with WASM…', { model: modelId })
+  reportProgress('Loading Whisper with WASMâ€¦', { model: modelId })
   try {
     const wasm = await createPipeline('automatic-speech-recognition', modelId, {
       device: 'wasm', progress_callback,
@@ -128,7 +139,7 @@ workerScope.onmessage = async (event: MessageEvent) => {
     const modelId = typeof message.modelId === 'string' && message.modelId
       ? message.modelId
       : DEFAULT_WHISPER_MODEL
-    reportProgress('Transcribing audio locally…', { model: modelId })
+    reportProgress('Transcribing audio locallyâ€¦', { model: modelId })
     let result: any
     try {
       result = await runTranscription(audio, message.language, Boolean(message.wordAlignment), preference, modelId)

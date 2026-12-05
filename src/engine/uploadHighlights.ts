@@ -1,18 +1,18 @@
-/**
+﻿/**
  * First-screen highlight detection: real, evidence-based clip suggestions.
  *
  * Uses multiple local tools over the already-transcribed video:
- *  1. Whisper transcript cues (already produced) — semantic/story hooks.
- *  2. Audio signal analysis — measured RMS energy, silence and emphasis peaks.
- *  3. Scene/motion detection — observed visual cuts and motion changes.
+ *  1. Whisper transcript cues (already produced) â€” semantic/story hooks.
+ *  2. Audio signal analysis â€” measured RMS energy, silence and emphasis peaks.
+ *  3. Scene/motion detection â€” observed visual cuts and motion changes.
  *
  * Nothing is random, nothing is uploaded, and every score comes from measured
  * signals. Progress is reported only for real stages.
  */
 
 import { FFmpeg } from '@ffmpeg/ffmpeg'
-import coreURL from '@ffmpeg/core?url'
-import wasmURL from '@ffmpeg/core/wasm?url'
+import { loadFFmpegFromR2 } from './ffmpeg'
+
 import { analyzeAudioSamples } from './audio/alignment'
 import { extractAudioSamples } from './audio/extract'
 import { cancellationError, isCancellation } from './audio/uploadStatus'
@@ -48,9 +48,9 @@ export function expectedRatioScale(ratio: UploadAspectRatio): string {
 }
 
 export const CLIP_LENGTH_PRESETS: Record<ClipLengthPreset, { label: string; minDuration: number; maxDuration: number; target: number }> = {
-  short: { label: 'Short · 15–30s', minDuration: 15, maxDuration: 30, target: 22 },
-  medium: { label: 'Medium · 30–60s', minDuration: 30, maxDuration: 60, target: 45 },
-  long: { label: 'Long · 60–90s', minDuration: 60, maxDuration: 90, target: 75 },
+  short: { label: 'Short Â· 15â€“30s', minDuration: 15, maxDuration: 30, target: 22 },
+  medium: { label: 'Medium Â· 30â€“60s', minDuration: 30, maxDuration: 60, target: 45 },
+  long: { label: 'Long Â· 60â€“90s', minDuration: 60, maxDuration: 90, target: 75 },
 }
 
 export type HighlightPhase = 'audio' | 'scenes' | 'scoring' | 'done'
@@ -96,20 +96,20 @@ export async function detectHighlightsForUpload(
   let audioAnalysis = null as ReturnType<typeof analyzeAudioSamples> | null
   let scenes: SceneBoundary[] = []
 
-  // 1) Audio energy analysis — real RMS/silence/emphasis measurement.
-  report({ phase: 'audio', status: 'Loading the local video processor…', fraction: 0.02 })
+  // 1) Audio energy analysis â€” real RMS/silence/emphasis measurement.
+  report({ phase: 'audio', status: 'Loading the local video processorâ€¦', fraction: 0.02 })
   const ffmpeg = new FFmpeg()
   const onAbort = () => { ffmpeg.terminate() }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    await ffmpeg.load({ coreURL, wasmURL })
+    await loadFFmpegFromR2(ffmpeg)
     check()
-    report({ phase: 'audio', status: 'Extracting audio for energy analysis…', fraction: 0.08 })
+    report({ phase: 'audio', status: 'Extracting audio for energy analysisâ€¦', fraction: 0.08 })
     const samples = await extractAudioSamples(ffmpeg, file, message => {
       report({ phase: 'audio', status: message, fraction: 0.12 })
     }, signal)
     check()
-    report({ phase: 'audio', status: 'Measuring speech energy, silence and emphasis…', fraction: 0.22 })
+    report({ phase: 'audio', status: 'Measuring speech energy, silence and emphasisâ€¦', fraction: 0.22 })
     audioAnalysis = analyzeAudioSamples(samples, 16000)
     tools.push('Audio energy analysis')
   } finally {
@@ -118,8 +118,8 @@ export async function detectHighlightsForUpload(
   }
 
   check()
-  // 2) Scene/motion detection — observed visual cuts and movement.
-  report({ phase: 'scenes', status: 'Scanning video for scene changes and motion…', fraction: 0.3 })
+  // 2) Scene/motion detection â€” observed visual cuts and movement.
+  report({ phase: 'scenes', status: 'Scanning video for scene changes and motionâ€¦', fraction: 0.3 })
   try {
     const sceneAnalysis = await analyzeScenesAndMotion(file, {
       sampleEverySeconds: duration > 20 * 60 ? 0.5 : duration > 5 * 60 ? 0.35 : 0.25,
@@ -135,12 +135,12 @@ export async function detectHighlightsForUpload(
   } catch (error) {
     if (isCancellation(error) || signal?.aborted) throw cancellationError()
     // Scene detection is helpful but not required; transcript+audio still produce real highlights.
-    report({ phase: 'scenes', status: 'Scene detection unavailable — continuing with transcript and audio.', fraction: 0.55 })
+    report({ phase: 'scenes', status: 'Scene detection unavailable â€” continuing with transcript and audio.', fraction: 0.55 })
   }
 
   check()
-  // 3) Multimodal scoring — combines transcript, audio, and scene signals.
-  report({ phase: 'scoring', status: 'Scoring moments by transcript, audio and visual signals…', fraction: 0.72 })
+  // 3) Multimodal scoring â€” combines transcript, audio, and scene signals.
+  report({ phase: 'scoring', status: 'Scoring moments by transcript, audio and visual signalsâ€¦', fraction: 0.72 })
   const maxHighlights = Math.max(4, Math.min(12, Math.floor(duration / preset.target) + 2))
   const highlights = generateHighlights(chunks, {
     audio: audioAnalysis,
@@ -162,7 +162,7 @@ export async function detectHighlightsForUpload(
 }
 
 export type ClipExportProgress = {
-  /** Real FFmpeg output time divided by the requested clip length, 0–1. */
+  /** Real FFmpeg output time divided by the requested clip length, 0â€“1. */
   fraction: number
   status: string
   /** The real detection source driving the crop, once the plan is known. */
@@ -335,38 +335,38 @@ export async function downloadClipSegment(options: {
   signal?.addEventListener('abort', onAbort, { once: true })
   let trackingInfo: Pick<ClipExportProgress, 'trackingLabel' | 'trackingSource'> | undefined
   const onProgressEvent = ({ time }: { time: number }) => {
-    report(0.1 + mapClipExportProgress(time, Math.max(0.1, end - start)) * 0.88, 'Rendering your clip…', trackingInfo)
+    report(0.1 + mapClipExportProgress(time, Math.max(0.1, end - start)) * 0.88, 'Rendering your clipâ€¦', trackingInfo)
   }
   const ext = file.name.split('.').pop()?.toLowerCase() || 'mp4'
   const inputName = `input.${ext}`
   const outputName = 'clip.mp4'
   try {
-    report(0.01, 'Loading the local video processor…')
-    await ffmpeg.load({ coreURL, wasmURL })
+    report(0.01, 'Loading the local video processorâ€¦')
+    await loadFFmpegFromR2(ffmpeg)
     check()
     ffmpeg.on('progress', onProgressEvent)
-    report(0.03, 'Preparing the source video…')
+    report(0.03, 'Preparing the source videoâ€¦')
     await ffmpeg.writeFile(inputName, new Uint8Array(await file.arrayBuffer()))
     check()
 
     let width = options.videoWidth ?? 0
     let height = options.videoHeight ?? 0
     if (!width || !height) {
-      report(0.04, 'Reading the source frame size for the selected ratio…')
+      report(0.04, 'Reading the source frame size for the selected ratioâ€¦')
       const measured = await readVideoDimensions(file, signal)
       width = measured.width
       height = measured.height
     }
     if (!width || !height) throw new Error('The video frame size could not be read, so the selected ratio cannot be applied.')
 
-    report(0.05, 'Finding the subject to keep in frame…')
+    report(0.05, 'Finding the subject to keep in frameâ€¦')
     let faces: FaceAnalysis | null = null
     if (trackingMode !== 'object') {
       try {
         faces = await getCachedFaceAnalysis(file, message => report(0.06, message), signal)
       } catch (reason) {
         if (signal?.aborted) throw reason
-        report(0.07, 'Face detection unavailable — trying object tracking.')
+        report(0.07, 'Face detection unavailable â€” trying object tracking.')
       }
     }
     check()
@@ -377,7 +377,7 @@ export async function downloadClipSegment(options: {
         objects = await getCachedObjectAnalysis(file, message => report(0.08, message), signal)
       } catch (reason) {
         if (signal?.aborted) throw reason
-        report(0.09, 'Object detection unavailable — using a centred crop.')
+        report(0.09, 'Object detection unavailable â€” using a centred crop.')
       }
     }
     check()
@@ -396,8 +396,8 @@ export async function downloadClipSegment(options: {
     })
     trackingInfo = { trackingLabel: plan.trackingLabel, trackingSource: plan.trackingSource }
     report(0.1, plan.trackingSource === 'none'
-      ? 'No subject was detected — exporting a centred crop.'
-      : `Following ${plan.trackingLabel.toLowerCase()}…`, trackingInfo)
+      ? 'No subject was detected â€” exporting a centred crop.'
+      : `Following ${plan.trackingLabel.toLowerCase()}â€¦`, trackingInfo)
     if (!plan.videoFilter.includes(expectedRatioScale(aspectRatio))) {
       throw new Error('The selected ratio could not be applied to this video.')
     }

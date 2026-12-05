@@ -7,6 +7,17 @@ env.allowRemoteModels = true
 env.allowLocalModels = false
 env.useBrowserCache = true
 
+const ONNX_WASM_BASE_URL = 'https://pub-01bf0396b8c84b72a86c784886229b8b.r2.dev/onnx/'
+
+const onnxWasm = env.backends.onnx.wasm
+
+if (onnxWasm) {
+  onnxWasm.wasmPaths = {
+    mjs: `${ONNX_WASM_BASE_URL}ort-wasm-simd-threaded.asyncify.mjs`,
+    wasm: `${ONNX_WASM_BASE_URL}ort-wasm-simd-threaded.asyncify.wasm`,
+  }
+}
+
 type DevicePreference = InferenceBackend | 'auto'
 type ObjectRequest = { type: 'detect-objects'; id: number; time: number; image: Blob; device?: DevicePreference }
 type WorkerMessage = ObjectRequest | { type: 'dispose' }
@@ -35,7 +46,7 @@ function loadObjectDetector(): Promise<any> {
     })
     if (devicePreference !== 'wasm') {
       try {
-        scope.postMessage({ type: 'status', status: `Loading ${MODEL_ID} with WebGPU…` })
+        scope.postMessage({ type: 'status', status: `Loading ${MODEL_ID} with WebGPUâ€¦` })
         const model = await createPipeline('object-detection', MODEL_ID, { device: 'webgpu', progress_callback })
         objectDetector = model
         return model
@@ -44,7 +55,7 @@ function loadObjectDetector(): Promise<any> {
         if (devicePreference === 'webgpu') throw error
       }
     }
-    scope.postMessage({ type: 'status', status: `Loading ${MODEL_ID} with WASM…` })
+    scope.postMessage({ type: 'status', status: `Loading ${MODEL_ID} with WASMâ€¦` })
     const model = await createPipeline('object-detection', MODEL_ID, { device: 'wasm', progress_callback })
     objectDetector = model
     return model

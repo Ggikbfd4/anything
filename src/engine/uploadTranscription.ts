@@ -1,5 +1,5 @@
-/**
- * Upload → transcript, using only local inference.
+﻿/**
+ * Upload â†’ transcript, using only local inference.
  *
  * This is the first-step AI tool: it probes a real WebGPU adapter/device,
  * extracts 16 kHz mono audio with FFmpeg.wasm, then runs Whisper in a worker.
@@ -9,8 +9,8 @@
  */
 
 import { FFmpeg } from '@ffmpeg/ffmpeg'
-import coreURL from '@ffmpeg/core?url'
-import wasmURL from '@ffmpeg/core/wasm?url'
+import { loadFFmpegFromR2 } from './ffmpeg'
+
 import { detectDevice, describeBackend, resolveInferenceDevice, setDevicePreference } from './ai/device'
 import type { DevicePreference, DeviceReport, InferenceBackend } from './ai/device'
 import { cancellationError, modelProgressFraction } from './audio/uploadStatus'
@@ -71,24 +71,24 @@ export async function transcribeUploadedVideo(
   const modelId = options.modelId ?? DEFAULT_UPLOAD_MODEL
   setDevicePreference(preference)
 
-  report({ phase: 'device', status: 'Checking for a real WebGPU device…', fraction: 0.01 })
+  report({ phase: 'device', status: 'Checking for a real WebGPU deviceâ€¦', fraction: 0.01 })
   const deviceReport = await detectDevice(true)
   check()
   const backend = resolveInferenceDevice(deviceReport)
   const backendLabel = describeBackend(deviceReport)
   report({
     phase: 'device',
-    status: backend === 'webgpu' ? `WebGPU ready · ${deviceReport.adapterInfo?.vendor || 'GPU adapter'}` : `Using CPU/WASM · ${deviceReport.reason || 'no WebGPU device'}`,
+    status: backend === 'webgpu' ? `WebGPU ready Â· ${deviceReport.adapterInfo?.vendor || 'GPU adapter'}` : `Using CPU/WASM Â· ${deviceReport.reason || 'no WebGPU device'}`,
     fraction: 0.04,
   })
 
-  report({ phase: 'engine', status: 'Loading the local video processor…', fraction: 0.06 })
+  report({ phase: 'engine', status: 'Loading the local video processorâ€¦', fraction: 0.06 })
   const ffmpeg = new FFmpeg()
   const onAbort = () => { ffmpeg.terminate() }
   signal?.addEventListener('abort', onAbort, { once: true })
 
   try {
-    await ffmpeg.load({ coreURL, wasmURL })
+    await loadFFmpegFromR2(ffmpeg)
     check()
     const samples = await extractAudioSamples(ffmpeg, file, message => {
       report({ phase: 'audio', status: message, fraction: 0.14 })
@@ -97,11 +97,11 @@ export async function transcribeUploadedVideo(
     const audioSeconds = samples.length / 16000
     report({
       phase: 'audio',
-      status: `Audio ready · ${audioSeconds.toFixed(1)} s at 16 kHz mono`,
+      status: `Audio ready Â· ${audioSeconds.toFixed(1)} s at 16 kHz mono`,
       fraction: 0.22,
     })
 
-    report({ phase: 'model', status: `Loading ${modelId} on ${backend.toUpperCase()}…`, fraction: 0.26, model: modelId })
+    report({ phase: 'model', status: `Loading ${modelId} on ${backend.toUpperCase()}â€¦`, fraction: 0.26, model: modelId })
     let transcription: TranscriptionResult
     try {
       transcription = await transcribeAudio(samples, options.language, progress => {

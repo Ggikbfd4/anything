@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Browser-only online video import.
  *
  * The browser cannot read YouTube's signed, cross-origin streams by itself:
@@ -17,8 +17,8 @@
  * preview, transcript or clip is invented when an import fails.
  */
 import { FFmpeg } from '@ffmpeg/ffmpeg'
-import coreURL from '@ffmpeg/core?url'
-import wasmURL from '@ffmpeg/core/wasm?url'
+import { loadFFmpegFromR2 } from '../ffmpeg'
+
 import { resolveWithHfSpace } from './hfSpace'
 import { parseYouTubeUrl } from './youtube'
 
@@ -247,7 +247,7 @@ async function readVideoBytes(
     if (buffer.byteLength > MAX_REMOTE_BYTES) throw new Error('That video is larger than the 450 MB browser import limit.')
     return { bytes: new Uint8Array(buffer), contentType }
   }
-  onStatus?.('Downloading video…')
+  onStatus?.('Downloading videoâ€¦')
   const chunks: Uint8Array[] = []
   let received = 0
   let lastReport = 0
@@ -266,7 +266,7 @@ async function readVideoBytes(
         const total = declared > 0
           ? ` of ${(declared / 1024 / 1024).toFixed(1)} MB`
           : estimated > 0 ? ` of ~${(estimated / 1024 / 1024).toFixed(1)} MB` : ''
-        onStatus(`Downloading video · ${mb} MB${total}.`)
+        onStatus(`Downloading video Â· ${mb} MB${total}.`)
       }
     }
   } finally {
@@ -450,7 +450,7 @@ async function discoverOpenResolvers(
   if (directoryCache && Date.now() - directoryCache.at < DIRECTORY_CACHE_MS) return directoryCache.endpoints
   const timed = timeoutSignal(signal, 8000)
   try {
-    onStatus?.('Checking the public resolver list…')
+    onStatus?.('Checking the public resolver listâ€¦')
     const response = await fetch(RESOLVER_DIRECTORY_URL, {
       headers: { Accept: 'text/html' },
       signal: timed.signal,
@@ -537,10 +537,10 @@ async function solveTurnstile(
   if (typeof document === 'undefined') return ''
   const api = await loadTurnstile()
   if (!api) return ''
-  onStatus?.('Verifying this browser with the online resolver…')
+  onStatus?.('Verifying this browser with the online resolverâ€¦')
 
   const container = document.createElement('div')
-  // Turnstile's own invisible widget uses a 1×1, slightly visible, inert node.
+  // Turnstile's own invisible widget uses a 1Ã—1, slightly visible, inert node.
   container.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;z-index:-1;pointer-events:none;'
   document.body.appendChild(container)
   let widget = ''
@@ -661,7 +661,7 @@ async function resolveWithCobalt(
   for (let index = 0; index < endpoints.length; index += 1) {
     if (signal?.aborted) throw abortError(signal)
     const endpoint = endpoints[index]
-    onStatus?.(`Checking online video resolver ${index + 1} of ${endpoints.length}…`)
+    onStatus?.(`Checking online video resolver ${index + 1} of ${endpoints.length}â€¦`)
 
     const sitekey = await discoverSitekey(endpoint, signal)
     const authorization = settings.apiKey
@@ -737,12 +737,12 @@ async function mergeTunnels(
   if (typeof window === 'undefined') {
     throw new Error('This resolver returned separate audio and video streams that cannot be merged here. Try another resolver.')
   }
-  onStatus?.('Combining separate video and audio streams…')
+  onStatus?.('Combining separate video and audio streamsâ€¦')
   const ffmpeg = new FFmpeg()
   const onAbort = () => ffmpeg.terminate()
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    await ffmpeg.load({ coreURL, wasmURL })
+    await loadFFmpegFromR2(ffmpeg)
     for (let i = 0; i < urls.length && i < 2; i += 1) {
       const target = proxyUrl(urls[i], settings.proxyEndpoint)
       const response = await fetch(target, { signal })
@@ -777,7 +777,7 @@ async function downloadMedia(
     return { bytes, contentType: 'video/mp4', url: '' }
   }
   const target = proxyUrl(resolved.url, settings.proxyEndpoint)
-  if (settings.proxyEndpoint) onStatus?.('Fetching the video through your CORS proxy…')
+  if (settings.proxyEndpoint) onStatus?.('Fetching the video through your CORS proxyâ€¦')
   let response: Response
   try {
     response = await fetch(target, { signal })
@@ -827,7 +827,7 @@ export async function importOnlineVideo({
   }
   if (link.kind === 'youtube') {
     if (isHfSpaceEndpoint(settings.resolverEndpoint)) {
-      onStatus?.('Using the Hugging Face Space converter…')
+      onStatus?.('Using the Hugging Face Space converterâ€¦')
       const spaceMedia = await resolveWithHfSpace(link.canonical, { signal, onStatus })
       return youtubeFileFromMedia(link.id, { kind: 'url', url: spaceMedia.url }, settings, signal, onStatus)
     }
@@ -839,7 +839,7 @@ export async function importOnlineVideo({
       if (signal?.aborted || !isAutomaticResolverEndpoint(settings.resolverEndpoint)) throw error
       // The owner asked for this Space as the alternative when public resolvers
       // fail (notably on "content too_long"). Its own errors stay visible.
-      onStatus?.('Public resolvers failed; trying the Hugging Face Space…')
+      onStatus?.('Public resolvers failed; trying the Hugging Face Spaceâ€¦')
       try {
         const spaceMedia = await resolveWithHfSpace(link.canonical, { signal, onStatus })
         resolved = { kind: 'url', url: spaceMedia.url }
@@ -852,7 +852,7 @@ export async function importOnlineVideo({
     return youtubeFileFromMedia(link.id, resolved, settings, signal, onStatus)
   }
 
-  onStatus?.('Fetching the online video into this browser…')
+  onStatus?.('Fetching the online video into this browserâ€¦')
   const target = proxyUrl(link.url.toString(), settings.proxyEndpoint)
   let response: Response
   try {
