@@ -1,0 +1,3 @@
+# Large runtime files are hosted on R2
+assets/ffmpeg-core-*.wasm
+assets/ort-wasm-simd-threaded*.wasm
