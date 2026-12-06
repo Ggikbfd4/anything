@@ -1,13 +1,11 @@
-"""Google and Apple (OpenID Connect) sign-in helpers.
+"""Google (OpenID Connect) sign-in helpers.
 
-All credentials come from the environment; nothing is hardcoded.  Google uses
-the authorization-code flow, Apple posts an ID token back with ``form_post``.
-Both end with the same application JWT used by email/password login, so existing
-accounts and sessions keep working unchanged.
+All credentials come from the environment. Google uses the
+authorization-code flow and returns the same application JWT
+used by email/password login.
 """
 
 import base64
-import hashlib
 import json
 import os
 import secrets
@@ -28,10 +26,6 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
-
-APPLE_AUTH_URL = "https://appleid.apple.com/auth/authorize"
-APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys"
-APPLE_ISSUER = "https://appleid.apple.com"
 
 STATE_TTL_SECONDS = 600
 JWKS_TTL_SECONDS = 3600
@@ -59,15 +53,11 @@ def google_client_secret() -> str:
     return _env("GOOGLE_CLIENT_SECRET")
 
 
-def apple_client_id() -> str:
-    return _env("APPLE_CLIENT_ID")
 
 
 def provider_configured(provider: str) -> bool:
     if provider == "google":
         return bool(google_client_id() and google_client_secret())
-    if provider == "apple":
-        return bool(apple_client_id())
     return False
 
 
@@ -174,11 +164,7 @@ def _fetch_jwks(url: str) -> list[dict]:
 def _nonce_matches(expected: str | None, actual: str | None) -> bool:
     if not expected:
         return True
-    if actual == expected:
-        return True
-    # Some Apple clients send the SHA-256 of the nonce instead of the raw value.
-    digest = hashlib.sha256(expected.encode("utf-8")).digest()
-    return actual in (digest.hex(), base64.urlsafe_b64encode(digest).rstrip(b"=").decode())
+    return actual == expected
 
 
 def verify_oidc_id_token(

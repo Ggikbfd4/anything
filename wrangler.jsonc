@@ -4,8 +4,9 @@
   "name": "clipanything",
   "main": "./worker/index.js",
   "compatibility_date": "2026-12-05",
+  "keep_vars": true,
   "vars": {
-    "API_ORIGIN": "https://simplified-thunder-sonic-green.trycloudflare.com"
+    "API_ORIGIN": "https://api.clipanything.tech"
   },
   "assets": {
     "directory": "./dist",

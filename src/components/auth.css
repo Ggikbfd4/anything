@@ -106,6 +106,7 @@
 
 .auth-oauth {
   display: grid;
+  gap: 10px;
 }
 
 .auth-oauth__button {
@@ -317,15 +318,60 @@
   overflow-wrap: anywhere;
 }
 
+.auth-legal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.auth-legal a {
+  color: rgba(248, 245, 255, 0.5);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.auth-legal a:hover {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 @media (max-width: 480px) {
+  .auth-screen {
+    padding: 16px 12px;
+  }
+
   .auth-card {
-    padding: 28px 22px;
-    border-radius: 26px;
+    padding: 24px 18px;
+    border-radius: 24px;
+  }
+
+  .auth-card h1 {
+    font-size: 27px;
   }
 
   .auth-logo {
     max-height: 84px;
-    margin-bottom: 22px;
+    margin-bottom: 20px;
+  }
+
+  .auth-description {
+    margin-bottom: 20px;
+    font-size: 13px;
+  }
+
+  .auth-field input {
+    height: 48px;
+    font-size: 16px;
+  }
+
+  .auth-oauth__button {
+    min-height: 48px;
   }
 }
 

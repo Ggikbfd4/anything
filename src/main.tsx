@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import FirstStep from './FirstStep.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
+import Root from './site/Root.tsx'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <FirstStep />
+      <Root studio={<FirstStep />} />
     </ErrorBoundary>
   </StrictMode>,
 )

@@ -60,6 +60,7 @@ import DownloadGate from './components/DownloadGate'
 import FinalVideoStudio from './components/FinalVideoStudio'
 import AuthScreen from './components/AuthScreen'
 import MyProjects from './components/MyProjects'
+import { SiteFooter } from './site/SiteChrome'
 import './first-step.css'
 
 const MAX_FILE_BYTES = 500 * 1024 * 1024
@@ -1453,6 +1454,7 @@ export default function FirstStep() {
               type="button"
               className="glass-btn studio-nav"
               onClick={() => { setUpgradeReason(''); setUpgradeOpen(true) }}
+              aria-haspopup="dialog"
               {...tiltHandlers}
             >
               {plan === 'pro' ? 'Manage plan' : 'Upgrade'}
@@ -1461,6 +1463,7 @@ export default function FirstStep() {
               type="button"
               className="glass-btn studio-nav"
               onClick={() => setPanel('profile')}
+              aria-haspopup="dialog"
               {...tiltHandlers}
             >
               Profile
@@ -1741,6 +1744,8 @@ export default function FirstStep() {
             </section>
           )}
         </main>
+
+        <SiteFooter compact />
 
         <input ref={inputRef} className="visually-hidden" type="file" accept="video/*" onChange={onInputChange} aria-label="Video file" />
 

@@ -2957,3 +2957,314 @@ body {
     transition: none;
   }
 }
+
+/* ── Phone and small-tablet layout ─────────────────────────────────────────
+   The studio header carries five controls on the right and one on the left.
+   Below 900 px it becomes two rows (brand + primary action, then the account
+   actions) instead of squeezing them into a fixed-height three-column grid. */
+
+@media (max-width: 900px) {
+  .studio-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    height: auto;
+    min-height: 60px;
+    padding: 9px clamp(10px, 3vw, 20px);
+  }
+
+  .studio-brand {
+    order: 1;
+    height: 30px;
+    max-width: 40vw;
+    margin-right: auto;
+  }
+
+  .studio-topbar__side:first-child {
+    order: 2;
+  }
+
+  .studio-topbar__side--right {
+    order: 3;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .studio-nav {
+    min-height: 34px;
+    padding: 0 12px;
+    font-size: 11px;
+  }
+
+  .studio-topbar .plan-pill {
+    align-self: center;
+    padding: 4px 7px;
+    font-size: 9px;
+  }
+}
+
+@media (max-width: 720px) {
+  .studio-main {
+    padding: 16px 12px 0;
+  }
+
+  .studio-card {
+    padding: 18px 14px;
+    border-radius: 22px;
+  }
+
+  .studio-intro h1 {
+    margin: 12px 0 10px;
+    font-size: clamp(29px, 9.2vw, 38px);
+  }
+
+  .studio-intro p {
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .source-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+    margin-top: 18px;
+  }
+
+  .source-switch button {
+    padding: 0 8px;
+  }
+
+  .dropzone {
+    min-height: 168px;
+    padding: 20px 12px;
+    border-radius: 20px;
+  }
+
+  .dropzone__icon {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+  }
+
+  .dropzone__icon svg {
+    width: 23px;
+    height: 23px;
+  }
+
+  .source-preview {
+    padding: 8px;
+    border-radius: 18px;
+  }
+
+  .source-preview__video {
+    max-height: 32vh;
+    border-radius: 12px;
+  }
+
+  .source-preview__meta {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 9px 4px 2px;
+  }
+
+  .source-preview__meta > div {
+    flex: 1 1 160px;
+  }
+
+  .preview-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .preview-controls input[type="range"] {
+    flex: 1 1 100%;
+    order: 5;
+  }
+
+  .preview-time {
+    flex: 1 1 auto;
+    text-align: right;
+  }
+
+  .youtube-import {
+    margin-top: 18px;
+    padding-top: 14px;
+  }
+
+  .youtube-import__row input {
+    flex-basis: 100%;
+  }
+
+  .youtube-import__row .glass-btn {
+    flex: 1 1 auto;
+  }
+
+  /* iOS zooms the page when a focused control is smaller than 16px. */
+  .link-source input,
+  .youtube-import__row input,
+  .youtube-import__field input,
+  .youtube-import__field select,
+  .ai-field select,
+  .highlight-clip__field input {
+    font-size: 16px;
+  }
+
+  .upload-card.has-file .upload-card__inner {
+    padding: 22px 14px 20px;
+  }
+
+  .ai-inline {
+    margin-top: 16px;
+    padding-top: 14px;
+  }
+
+  .ai-inline__head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ai-inline__settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .ai-field--ratio,
+  .ai-field--tracking {
+    grid-template-columns: 96px minmax(0, 1fr);
+  }
+
+  .studio-options {
+    gap: 14px;
+    margin-top: 18px;
+  }
+
+  .segmented {
+    gap: 4px;
+    padding: 4px;
+    border-radius: 16px;
+  }
+
+  .segmented__item {
+    min-height: 60px;
+    padding: 8px 7px;
+  }
+
+  .segmented__item strong {
+    font-size: 11.5px;
+  }
+
+  .studio-option--count .segmented__item {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+  }
+
+  .highlight-clip__top {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .highlight-clip__actions {
+    width: 100%;
+  }
+
+  .highlight-clip__actions .glass-btn {
+    flex: 1 1 auto;
+  }
+
+  .highlight-results__head {
+    flex-wrap: wrap;
+  }
+
+  .highlight-results__head .ai-hint {
+    text-align: left;
+  }
+
+  .next-row {
+    flex-wrap: wrap;
+  }
+
+  .next-row__btn {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .tracking-preview {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .modal-backdrop {
+    padding: 12px;
+  }
+
+  .modal-card {
+    max-height: 90dvh;
+    overflow: auto;
+    padding: 22px 18px;
+    border-radius: 20px;
+  }
+
+  .process-card {
+    margin-top: 18px;
+    padding: 26px 16px;
+    border-radius: 24px;
+  }
+
+  .process-card h1 {
+    font-size: clamp(25px, 8vw, 33px);
+  }
+
+  .process-actions {
+    flex-direction: column;
+  }
+
+  .process-actions .glass-btn {
+    width: 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .ai-inline__settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ai-field--ratio,
+  .ai-field--tracking {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .studio-nav {
+    padding: 0 9px;
+    font-size: 10.5px;
+  }
+
+  .studio-topbar__side--right {
+    gap: 5px;
+  }
+
+  .studio-topbar .plan-pill {
+    padding: 4px 6px;
+  }
+
+  .caption-switch {
+    gap: 9px;
+    padding: 10px 11px;
+  }
+
+  .caption-switch__icon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .caption-switch__track {
+    width: 42px;
+    height: 26px;
+  }
+
+  .caption-switch.is-on .caption-switch__track span {
+    transform: translateX(16px);
+  }
+}

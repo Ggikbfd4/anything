@@ -1,4 +1,5 @@
-﻿import { useEffect, useState, type FormEvent } from 'react'
+﻿
+import { useEffect, useState, type FormEvent } from 'react'
 import { oauthStartUrl, type OAuthProvider } from '../engine/auth/oauth'
 import './auth.css'
 
@@ -6,7 +7,6 @@ const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
 
 type Props = {
   onAuthenticated: (token: string) => void
-  /** A message carried back from an OAuth callback, if any. */
   initialError?: string
 }
 
@@ -96,18 +96,18 @@ export default function AuthScreen({ onAuthenticated, initialError = '' }: Props
     }
   }
 
-  function startGoogleOAuth() {
+  function startOAuth(provider: OAuthProvider) {
     setError('')
 
-    if (providers && !providers.google) {
+    if (providers && !providers[provider]) {
       setError(
         'Google sign-in is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on the API server, then register the /api/auth/oauth/google/callback URL in Google Cloud.',
       )
       return
     }
 
-    setOauthBusy('google')
-    window.location.assign(oauthStartUrl('google', API_BASE))
+    setOauthBusy(provider)
+    window.location.assign(oauthStartUrl(provider, API_BASE))
   }
 
   return (
@@ -126,7 +126,7 @@ export default function AuthScreen({ onAuthenticated, initialError = '' }: Props
           <button
             type="button"
             className="auth-oauth__button"
-            onClick={startGoogleOAuth}
+            onClick={() => startOAuth('google')}
             disabled={loading || oauthBusy !== null}
           >
             <GoogleIcon />
@@ -183,6 +183,13 @@ export default function AuthScreen({ onAuthenticated, initialError = '' }: Props
             {mode === 'login' ? 'Create account' : 'Sign in'}
           </button>
         </div>
+
+        <nav className="auth-legal" aria-label="Pricing and legal">
+          <a href="/pricing">Pricing</a>
+          <a href="/terms">Terms</a>
+          <a href="/refund-policy">Refund policy</a>
+          <a href="/privacy">Privacy</a>
+        </nav>
       </section>
     </main>
   )

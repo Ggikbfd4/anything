@@ -4,6 +4,7 @@ import UpgradeDialog from './UpgradeDialog'
 import DownloadGate, { type DownloadItem } from './DownloadGate'
 import { type Account } from '../engine/account/plan'
 import { formatCountdown, isProjectExpired, remainingSeconds } from '../projectExpiry'
+import { SiteFooter } from '../site/SiteChrome'
 import './projects.css'
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
@@ -667,6 +668,7 @@ export default function MyProjects({ token, account, onAccountChange, onStartNew
               setUpgradeReason('')
               setUpgradeOpen(true)
             }}
+            aria-haspopup="dialog"
           >
             {plan === 'pro' ? 'Manage plan' : 'Upgrade'}
           </button>
@@ -843,6 +845,8 @@ export default function MyProjects({ token, account, onAccountChange, onStartNew
           </>
         )}
       </main>
+
+      <SiteFooter compact />
 
       {notice && <p className="projects-notice" role="status">{notice}</p>}
 

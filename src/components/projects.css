@@ -1524,3 +1524,151 @@
     justify-content: flex-start;
   }
 }
+
+/* ── Phones (320–430 px) ─────────────────────────────────────────────────── */
+
+@media (max-width: 560px) {
+  .projects-app {
+    padding-bottom: 36px;
+  }
+
+  .projects-main {
+    padding: 22px 12px 0;
+  }
+
+  .projects-heading h1 {
+    font-size: clamp(30px, 10vw, 40px);
+  }
+
+  .projects-heading p {
+    font-size: 13.5px;
+  }
+
+  .projects-empty {
+    margin-top: 40px;
+    padding: 24px 16px;
+    border-radius: 22px;
+  }
+
+  .project__head {
+    gap: 6px;
+  }
+
+  .project__actions {
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .project__actions .glass-btn {
+    flex: 1 1 auto;
+  }
+
+  .project__meta {
+    font-size: 11px;
+  }
+
+  .reel-grid {
+    gap: 10px;
+  }
+
+  .reel-card {
+    border-radius: 16px;
+  }
+
+  .reel-card__caption {
+    left: 10px;
+    right: 42px;
+    bottom: 10px;
+    font-size: 10.5px;
+  }
+
+  .reel-card__download {
+    right: 8px;
+    bottom: 8px;
+    width: 32px;
+    height: 32px;
+  }
+
+  .clip-modal {
+    padding: 6px;
+  }
+
+  .clip-modal__panel--preview {
+    height: 96dvh;
+    border-radius: 18px;
+  }
+
+  .clip-modal__head {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .clip-modal__foot {
+    padding: 10px 12px;
+  }
+
+  .clip-modal__foot .clip-modal__actions .glass-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .clip-modal__stage {
+    padding: 6px;
+  }
+
+  .sc-backdrop {
+    padding: 0;
+  }
+
+  .sc-editor--reel {
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .sc-header {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .sc-header__actions {
+    width: 100%;
+  }
+
+  .sc-header__actions .glass-btn {
+    flex: 1 1 auto;
+  }
+
+  .sc-preview,
+  .sc-controls {
+    padding: 12px;
+  }
+
+  .sc-editor--reel .capite-stage {
+    height: clamp(180px, 32vh, 320px);
+    min-height: clamp(180px, 32vh, 320px);
+  }
+
+  .sc-word {
+    grid-template-columns: minmax(0, 1fr) 56px 56px;
+  }
+
+  .sc-word input,
+  .sc-cue__times input,
+  .sc-field select {
+    font-size: 16px;
+  }
+
+  .sc-cue-list {
+    max-height: none;
+  }
+
+  .sc-colors {
+    flex-wrap: wrap;
+  }
+
+  .reel-timeline__track {
+    height: 48px;
+  }
+}

@@ -1,3 +1,4 @@
+
 export type OAuthProvider = 'google'
 
 export type OAuthCallback =
@@ -17,11 +18,7 @@ export function oauthStartUrl(provider: OAuthProvider, apiBase: string): string 
   return `${base}/api/auth/oauth/${provider}/start`
 }
 
-/**
- * Reads the token or error the API appends to the URL fragment after an
- * OAuth callback. A fragment is used on purpose: browsers never send it to
- * the static host, so the access token does not end up in server logs.
- */
+/** Reads the token or error returned after an OAuth callback. */
 export function readOAuthCallback(hash: string): OAuthCallback {
   const raw = hash.startsWith('#') ? hash.slice(1) : hash
   if (!raw) return { status: 'none' }

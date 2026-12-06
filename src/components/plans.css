@@ -371,3 +371,45 @@
   font-size: 0.75rem;
   cursor: pointer;
 }
+
+/* ── Phones (320–430 px) ─────────────────────────────────────────────────── */
+
+@media (max-width: 620px) {
+  .upgrade-dialog,
+  .download-gate {
+    width: calc(100vw - 20px);
+    max-height: calc(100dvh - 20px);
+    padding: 18px 14px;
+    border-radius: 20px;
+  }
+
+  .upgrade-dialog h2 {
+    padding-right: 2rem;
+    font-size: 1.35rem;
+  }
+
+  .upgrade-dialog__actions .glass-btn,
+  .download-gate .glass-btn {
+    flex: 1 1 100%;
+  }
+
+  .account-card__rows > div {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .download-gate__status,
+  .download-gate__progress {
+    flex-wrap: wrap;
+  }
+
+  .rewarded-ad-stage {
+    width: 100vw;
+    border-radius: 0;
+  }
+
+  .rewarded-ad-close {
+    top: 0.4rem;
+    right: 0.4rem;
+  }
+}
